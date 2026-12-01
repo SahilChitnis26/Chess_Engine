@@ -24,6 +24,9 @@ engine:
   # Can also be a path to a checkpoint, or "material" to force the fallback.
   model: auto
   draw_accept_below_cp: -50   # engine accepts a draw offer when its eval (cp, its own view) is below this
+  device: null                # inference device; null = top-level `device`
+  eval_cache_size: 50000      # cached network evaluations per engine
+  torch_threads: 0            # CPU threads for torch (0 = torch default)
 
 search:
   default_difficulty: medium

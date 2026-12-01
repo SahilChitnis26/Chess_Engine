@@ -19,8 +19,19 @@ class Theme:
         self.mono = pygame.font.SysFont("menlo,consolas,couriernew,monospace", 16)
 
 
+def fit_text(text: str, font: pygame.font.Font, max_width: int) -> str:
+    """Shorten ``text`` with an ellipsis so it renders no wider than ``max_width`` pixels."""
+    if font.size(text)[0] <= max_width:
+        return text
+    while text and font.size(text + "...")[0] > max_width:
+        text = text[:-1]
+    return text + "..."
+
+
 def draw_text(surface: pygame.Surface, text: str, pos: tuple[int, int], font: pygame.font.Font,
-              color: Color, center: bool = False) -> pygame.Rect:
+              color: Color, center: bool = False, max_width: int | None = None) -> pygame.Rect:
+    if max_width is not None:
+        text = fit_text(text, font, max_width)
     img = font.render(text, True, color)
     rect = img.get_rect(center=pos) if center else img.get_rect(topleft=pos)
     surface.blit(img, rect)

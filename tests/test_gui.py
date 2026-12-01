@@ -26,6 +26,15 @@ def click(app: App, pos, up=True):
     app.step(events)
 
 
+def wait_engine(app: App, timeout: float = 15.0) -> None:
+    """Engines are built in a background thread; step frames until one is attached."""
+    deadline = time.time() + timeout
+    while app.engine is None and time.time() < deadline:
+        app.step([])
+        time.sleep(0.01)
+    assert app.engine is not None, "engine did not load"
+
+
 def center(app: App, sq: chess.Square):
     return app.view.square_rect(sq).center
 
@@ -78,6 +87,7 @@ def test_hve_engine_replies_and_undo(app):
     app.menu_color = "White"
     app.menu_difficulty = "easy"
     app.start_hve()
+    wait_engine(app)
     assert app.session.mode == MODE_HVE
     click(app, center(app, chess.E2))
     click(app, center(app, chess.E4))
@@ -94,6 +104,7 @@ def test_hve_play_as_black_engine_moves_first(app):
     app.menu_color = "Black"
     app.menu_difficulty = "easy"
     app.start_hve()
+    wait_engine(app)
     assert app.view.flipped
     deadline = time.time() + 10
     while not app.session.board.move_stack and time.time() < deadline:
@@ -120,6 +131,7 @@ def _wait_thinking(app, timeout=5.0):
 def test_resign_while_engine_thinking_clears_task(app, monkeypatch):
     app.menu_color = "White"
     app.start_hve()
+    wait_engine(app)
     def slow(board, stop=None):
         stop.wait(5)
         return None
@@ -138,6 +150,7 @@ def test_resign_while_engine_thinking_clears_task(app, monkeypatch):
 def test_engine_error_is_not_retried_every_frame(app, monkeypatch):
     app.menu_color = "White"
     app.start_hve()
+    wait_engine(app)
     calls = []
     def boom(board, stop=None):
         calls.append(1)
@@ -157,3 +170,62 @@ def test_score_labels():
     assert _score_label(chess.engine.Mate(3)) == "#+3"
     assert _score_label(chess.engine.Mate(-2)) == "#-2"
     assert _score_label(chess.engine.Cp(-150)) == "-1.5"
+
+
+def test_fallback_notice_survives_moves(app, cfg, tmp_path):
+    bad = tmp_path / "corrupt.pt"
+    bad.write_bytes(b"\x00garbage")
+    cfg["engine"]["model"] = str(bad)
+    app.menu_color, app.menu_difficulty = "White", "easy"
+    app.start_hve()
+    wait_engine(app)
+    assert "corrupt.pt" in app.engine_notice and len(app.engine_notice) < 80
+    click(app, center(app, chess.E2))
+    click(app, center(app, chess.E4))
+    assert "corrupt.pt" in app.engine_notice
+
+
+def test_draw_offer_runs_in_background(app, monkeypatch):
+    app.menu_color, app.menu_difficulty = "White", "easy"
+    app.start_hve()
+    wait_engine(app)
+    import chess.engine as ce
+
+    def slow_eval(board, depth=None, time_limit=None):
+        time.sleep(0.5)
+        return ce.PovScore(ce.Cp(-500), board.turn)  # engine (to move = white? no) -> see pov below
+    monkeypatch.setattr(app.engine, "evaluate", slow_eval)
+    t0 = time.monotonic()
+    app.engine_draw_offer()
+    app.step([])
+    assert time.monotonic() - t0 < 0.2 and app.draw_task is not None
+    deadline = time.time() + 5
+    while app.draw_task is not None and time.time() < deadline:
+        app.step([])
+        time.sleep(0.02)
+    assert app.message in ("Engine accepted the draw.", "Engine declined the draw.")
+
+
+def test_long_text_is_clipped(app):
+    from gui.panels import fit_text
+    font = app.theme.small
+    long = "x" * 500
+    assert font.size(fit_text(long, font, 200))[0] <= 200
+    assert fit_text("short", font, 200) == "short"
+
+
+def test_menu_hint_is_cached(app, monkeypatch):
+    import engine.config as ec
+    calls = []
+    monkeypatch.setattr(ec, "resolve_model_path", lambda *a: calls.append(1))
+    for _ in range(5):
+        app.step([])
+    assert calls == []
+
+
+def test_short_notice_keeps_exception_type(app):
+    from gui.app import _short_notice
+    n = _short_notice("failed to load checkpoint_epoch_012_val0.83_extra_long.pt (UnpicklingError)")
+    assert n.endswith("(UnpicklingError)") and "..." in n
+    assert app.theme.small.size(n)[0] <= int(app.cfg["gui"]["panel_width"])
+    assert _short_notice("model not found: best.pt") == "Using material: best.pt not found"

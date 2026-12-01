@@ -33,6 +33,8 @@ class Engine:
         )
         self.k: float = float(self.cfg["analysis"].get("win_prob_k", DEFAULT_K))
         self.mate_score: float = float(search_cfg["mate_score"])
+        self.uses_network = False
+        self.fallback_reason: str | None = None
         self.evaluator: Evaluator = self._load_evaluator(model or self.cfg["engine"]["model"])
         self.searcher = Searcher(self.evaluator, self.mate_score)
         self._lock = threading.Lock()  # one search at a time per Engine
@@ -42,8 +44,37 @@ class Engine:
         return f"Engine ({self.evaluator.name}, depth {self.depth})"
 
     def _load_evaluator(self, model: str) -> Evaluator:
-        qdepth = int(self.cfg["search"]["material_quiescence_depth"])
-        return MaterialEvaluator(quiescence_depth=qdepth)
+        """Network evaluator for ``model`` (auto | material | path), or the material fallback.
+
+        Any failure to load a checkpoint falls back to material and sets ``fallback_reason``."""
+        from engine.config import resolve_model_path
+
+        material = MaterialEvaluator(quiescence_depth=int(self.cfg["search"]["material_quiescence_depth"]))
+        path = resolve_model_path(self.cfg, model)
+        if path is None:
+            if str(model).strip().lower() == "auto":
+                self.fallback_reason = "no trained model yet"
+            return material
+        if not path.is_file():
+            self.fallback_reason = f"model not found: {path.name}"
+            log.warning("model %s not found; using material evaluation", path)
+            return material
+        threads = int(self.cfg["engine"].get("torch_threads", 0) or 0)
+        if threads > 0:
+            import torch
+
+            if torch.get_num_threads() != threads:  # process-wide setting: only change when needed
+                torch.set_num_threads(threads)
+        from engine.network_eval import load_network_evaluator  # imports torch only when needed
+
+        try:
+            evaluator = load_network_evaluator(self.cfg, path)
+        except Exception as exc:  # noqa: BLE001 - corrupt/truncated/mismatched checkpoints
+            self.fallback_reason = f"failed to load {path.name} ({type(exc).__name__})"
+            log.warning("could not load %s; using material evaluation", path, exc_info=True)
+            return material
+        self.uses_network = True
+        return evaluator
 
     def search(self, board: chess.Board, depth: int | None = None, time_limit: float | None = None,
                stop_event: threading.Event | None = None) -> SearchResult:

@@ -41,8 +41,11 @@ class Evaluator(Protocol):
     name: str
     quiescence_depth: int
 
-    def evaluate_batch(self, boards: Sequence[chess.Board]) -> list[tuple[float, Priors | None]]:
-        """Return (value for side to move in [-1, 1], move priors or None) for each board."""
+    def evaluate_batch(self, boards: Sequence[chess.Board],
+                       need_priors: bool = True) -> list[tuple[float, Priors | None]]:
+        """Return (value for side to move in [-1, 1], move priors or None) for each board.
+
+        ``need_priors=False`` lets an evaluator skip computing priors (leaf nodes)."""
         ...
 
 
@@ -69,7 +72,8 @@ class MaterialEvaluator:
     def __init__(self, quiescence_depth: int = 4) -> None:
         self.quiescence_depth = quiescence_depth
 
-    def evaluate_batch(self, boards: Sequence[chess.Board]) -> list[tuple[float, Priors | None]]:
+    def evaluate_batch(self, boards: Sequence[chess.Board],
+                       need_priors: bool = True) -> list[tuple[float, Priors | None]]:
         return [(cp_to_value(material_cp(b)), None) for b in boards]
 
 
@@ -153,7 +157,7 @@ class Searcher:
                 return -(self.mate_score - ply)
         else:
             if stand_pat is None:
-                stand_pat = self.evaluator.evaluate_batch([board])[0][0]
+                stand_pat = self.evaluator.evaluate_batch([board], need_priors=False)[0][0]
             if qdepth <= 0 or stand_pat >= beta:
                 return stand_pat
             alpha = max(alpha, stand_pat)
@@ -215,7 +219,7 @@ class Searcher:
             board.pop()
         self.nodes += len(moves)
         if pending:
-            for value, _ in self.evaluator.evaluate_batch(pending):
+            for value, _ in self.evaluator.evaluate_batch(pending, need_priors=False):
                 best = max(best, -value)
         return best
 

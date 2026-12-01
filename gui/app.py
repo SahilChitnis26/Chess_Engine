@@ -99,8 +99,12 @@ class App:
         self.pending_promotion: tuple[chess.Square, chess.Square] | None = None
         self.game_buttons: list[Button] = []
         self.engine_failed = False
+        self.engine_loading: BackgroundTask | None = None   # Engine construction (may load a model)
+        self.eval_loading: BackgroundTask | None = None
+        self.draw_task: BackgroundTask | None = None
+        self.engine_notice = ""                             # persistent note, e.g. fallback reason
         self._claim_cache: tuple[Any, bool] = (None, False)
-        self.move_list = MoveList((self.panel_x, self.margin + 110, int(g["panel_width"]), 300))
+        self.move_list = MoveList((self.panel_x, self.margin + 116, int(g["panel_width"]), 294))
         self._build_menu()
 
     # =================================================================== menu
@@ -123,6 +127,7 @@ class App:
         self.name_white.rect.topleft = (x + 240, y0 + 173)
         self.name_black.rect.topleft = (x + 460, y0 + 173)
         self.pgn_path.rect.topleft = (x + 230, y0 + 300)
+        self.evaluator_hint = self._evaluator_hint()  # computed once per menu visit, not per frame
         self.recent_buttons = []
         recent = list(reversed(list_played_games(cfg=self.cfg)))[:6]
         for i, path in enumerate(recent):
@@ -134,11 +139,23 @@ class App:
                    enabled=bool(recent))
         )
 
+    def _evaluator_hint(self) -> str:
+        """Which evaluator a new engine would use (cheap: does not load the model)."""
+        from engine.config import resolve_model_path
+
+        path = resolve_model_path(self.cfg, self.cfg["engine"]["model"])
+        if path is None:
+            return "material (no trained model yet)"
+        if not path.is_file():
+            return f"material ({path.name} not found)"
+        return f"network ({path.name}, loaded when the game starts)"
+
     def draw_menu(self) -> None:
         t = self.theme
         x = max(self.margin, self.panel_x - 8 * self.sq - 10)
         draw_text(self.screen, "Chess Engine", (x, 40), t.big, t.c["text"])
         draw_text(self.screen, "1. Human vs Engine", (x, 130), t.font, t.c["text"])
+        draw_text(self.screen, f"Evaluator: {self.evaluator_hint}", (x + 240, 205), t.small, (170, 190, 230))
         draw_text(self.screen, "2. Human vs Human (names below)", (x, 260), t.font, t.c["text"])
         draw_text(self.screen, "3. Analysis - load the last game, a recent game, or any PGN", (x, 390),
                   t.font, t.c["text"])
@@ -172,14 +189,14 @@ class App:
     def start_hve(self) -> None:
         color_name = self.menu_color if self.menu_color != "Random" else random.choice(["White", "Black"])
         human = chess.WHITE if color_name == "White" else chess.BLACK
-        engine = self._make_engine(self.menu_difficulty)
-        if engine is None:
-            return
-        self.engine = engine
-        white, black = ("Human", engine.name) if human == chess.WHITE else (engine.name, "Human")
+        self.engine = None
+        white, black = ("Human", "Engine") if human == chess.WHITE else ("Engine", "Human")
         self.session = GameSession(MODE_HVE, white, black, {human}, cfg=self.cfg)
         self.view.flipped = human == chess.BLACK
         self._enter_game()
+        cfg, diff, session = self.cfg, self.menu_difficulty, self.session
+        # Building the engine may import torch and load a checkpoint: keep it off the main thread.
+        self.engine_loading = BackgroundTask(lambda stop: Engine(cfg, difficulty=diff), tag=session)
 
     def start_hvh(self) -> None:
         white = self.name_white.text.strip() or "White"
@@ -207,15 +224,22 @@ class App:
         self.eval_for_fen = None
         self.message = ""
         self.engine_failed = False
+        self.engine_notice = ""
+        self.engine_loading = None
+        self.draw_task = None
+        self.eval_engine = None   # rebuilt per game so a newly trained model is picked up
+        self.eval_loading = None
         self.screen_name = "game"
         self._build_game_buttons()
 
     def _cancel_tasks(self) -> None:
-        for task in (self.engine_task, self.eval_task):
+        for task in (self.engine_task, self.eval_task, self.draw_task):
             if task is not None:
                 task.cancel()
         self.engine_task = None
         self.eval_task = None
+        self.draw_task = None
+        self.engine_loading = None  # a load still running is simply ignored
 
     def to_menu(self) -> None:
         self._cancel_tasks()
@@ -250,7 +274,8 @@ class App:
             Button((x, y + 84, w, 34),
                    lambda: "Claim draw" if self._claimable() else "Offer draw", draw_action,
                    enabled=lambda: not s.is_over and (self._claimable() or (
-                       s.draw_offer_by is None and self.engine_task is None))),
+                       s.draw_offer_by is None and self.engine_task is None and self.draw_task is None
+                       and not (hve and self.engine is None)))),
             Button((x + w + 10, y + 84, w, 34), "Flip board", self.flip),
             Button((x, y + 126, w, 34), "Analyze Game", self.analyze_current,
                    enabled=lambda: len(s.board.move_stack) > 0),
@@ -277,6 +302,18 @@ class App:
             self._claim_cache = (key, s.can_claim_draw())
         return self._claim_cache[1]
 
+    def _engine_ready(self, engine: Engine) -> None:
+        """Attach a freshly built engine to the current game (called on the main thread)."""
+        s = self.session
+        assert s is not None
+        self.engine = engine
+        if chess.WHITE in s.human_colors:
+            s.black = engine.name
+        else:
+            s.white = engine.name
+        if engine.fallback_reason and engine.fallback_reason != "no trained model yet":
+            self.engine_notice = _short_notice(engine.fallback_reason)
+
     def flip(self) -> None:
         self.view.flipped = not self.view.flipped
 
@@ -298,12 +335,24 @@ class App:
     def engine_draw_offer(self) -> None:
         """Engine accepts a draw if it evaluates its own position below the configured threshold."""
         s, eng = self.session, self.engine
-        if s is None or eng is None:
+        if s is None or eng is None or self.draw_task is not None:
             return
-        score = eng.evaluate(s.board, depth=1).pov(not next(iter(s.human_colors)))
+        board = s.board.copy()
+        self.message = "Engine is considering the draw offer..."
+        self.draw_task = BackgroundTask(lambda stop: eng.evaluate(board, depth=1), tag=(s, s.generation, board.fen()))
+
+    def _finish_draw_offer(self, task: BackgroundTask) -> None:
+        s = self.session
+        if s is None or task.tag != (s, s.generation, s.board.fen()) or s.is_over:
+            self.message = ""
+            return  # position changed meanwhile: the offer lapses
+        if task.error is not None:
+            self.message = f"Engine error: {task.error}"
+            return
+        engine_color = not next(iter(s.human_colors))
         threshold = int(self.cfg["engine"]["draw_accept_below_cp"])
-        if score.score(mate_score=100000) < threshold:
-            s.offer_draw(next(iter(s.human_colors)))
+        if task.result.pov(engine_color).score(mate_score=100000) < threshold:
+            s.offer_draw(not engine_color)
             s.accept_draw()
             self.message = "Engine accepted the draw."
         else:
@@ -396,6 +445,17 @@ class App:
     def update_game(self) -> None:
         s = self.session
         assert s is not None
+        if self.engine_loading is not None and self.engine_loading.done:
+            task, self.engine_loading = self.engine_loading, None
+            if task.tag is s:
+                if task.error is not None:
+                    self.engine_failed = True
+                    self.message = f"Engine error: {task.error}"
+                else:
+                    self._engine_ready(task.result)
+        if self.draw_task is not None and self.draw_task.done:
+            task, self.draw_task = self.draw_task, None
+            self._finish_draw_offer(task)
         # Engine move (vs. engine mode)
         if s.is_over and self.engine_task is not None:  # resign/draw while the engine was thinking
             self.engine_task.cancel()
@@ -417,7 +477,16 @@ class App:
             fen = s.board.fen()
             if self.eval_task is None and self.eval_for_fen != fen:
                 if self.eval_engine is None:
-                    self.eval_engine = self._make_engine("easy")
+                    if self.eval_loading is None:
+                        cfg = self.cfg
+                        self.eval_loading = BackgroundTask(lambda stop: Engine(cfg, difficulty="easy"))
+                    elif self.eval_loading.done:
+                        task, self.eval_loading = self.eval_loading, None
+                        if task.error is None:
+                            self.eval_engine = task.result
+                        else:
+                            self.show_eval = False
+                            self.message = f"Eval bar unavailable: {task.error}"
                 if self.eval_engine is not None:
                     board, eng = s.board.copy(), self.eval_engine
                     self.eval_for_fen = fen
@@ -443,8 +512,21 @@ class App:
             self.eval_bar.draw(self.screen, t, self.eval_white_prob, self.eval_label, self.view.flipped)
 
         x, y = self.panel_x, self.margin
-        draw_text(self.screen, f"{s.white} (W) vs {s.black} (B)", (x, y), t.small, t.c["text"])
-        draw_text(self.screen, s.status_text(), (x, y + 26), t.font, t.c["text"])
+        pw = int(self.cfg["gui"]["panel_width"])
+        white = "Engine" if s.mode == MODE_HVE and chess.WHITE not in s.human_colors else s.white
+        black = "Engine" if s.mode == MODE_HVE and chess.BLACK not in s.human_colors else s.black
+        draw_text(self.screen, f"{white} (W) vs {black} (B)", (x, y), t.small, t.c["text"], max_width=pw)
+        draw_text(self.screen, s.status_text(), (x, y + 26), t.font, t.c["text"], max_width=pw)
+        if s.mode == MODE_HVE:
+            if self.engine is not None:
+                label = f"Engine: {self.engine.evaluator.name}, {self.engine.difficulty}"
+            elif self.engine_loading is not None:
+                label = "Loading engine..."
+            else:
+                label = "Engine unavailable"
+            draw_text(self.screen, label, (x, y + 76), t.small, (170, 190, 230), max_width=pw)
+            if self.engine_notice:
+                draw_text(self.screen, self.engine_notice, (x, y + 94), t.small, (255, 180, 120), max_width=pw)
         if self.engine_task is not None:
             dots = "." * (1 + (pygame.time.get_ticks() // 400) % 3)
             draw_text(self.screen, f"Engine thinking{dots}", (x, y + 54), t.small, (160, 200, 255))
@@ -452,12 +534,14 @@ class App:
             who = "White" if s.draw_offer_by == chess.WHITE else "Black"
             draw_text(self.screen, f"{who} offers a draw:", (x, y + 56), t.small, (255, 220, 120))
         if s.is_over and s.saved_path is not None:
-            draw_text(self.screen, f"Saved: {s.saved_path.name}", (x, y + 54), t.small, (150, 220, 150))
+            draw_text(self.screen, f"Saved: {s.saved_path.name}", (x, y + 54), t.small, (150, 220, 150),
+                      max_width=pw)
         self.move_list.draw(self.screen, t, s.san_moves())
         for b in self.game_buttons:
             b.draw(self.screen, t)
         if self.message:
-            draw_text(self.screen, self.message, (x, self.height - self.margin - 4), t.small, (255, 180, 120))
+            draw_text(self.screen, self.message, (x, self.height - self.margin - 4), t.small, (255, 180, 120),
+                      max_width=pw)
 
     # ============================================================ main loop
     def step(self, events: list[pygame.event.Event] | None = None) -> None:
@@ -485,6 +569,22 @@ class App:
             self.clock.tick(fps)
         self._cancel_tasks()
         pygame.quit()
+
+
+def _short_notice(reason: str, max_name: int = 12) -> str:
+    """Compact fallback note that keeps the exception type and shortens only the filename."""
+    import re
+
+    def short(name: str) -> str:
+        return name if len(name) <= max_name else name[: max_name - 3] + "..."
+
+    m = re.match(r"failed to load (.+?) \((\w+)\)$", reason)
+    if m:
+        return f"Using material: {short(m.group(1))} ({m.group(2)})"
+    m = re.match(r"model not found: (.+)$", reason)
+    if m:
+        return f"Using material: {short(m.group(1))} not found"
+    return f"Using material: {reason}"
 
 
 def _score_label(score: chess.engine.Score) -> str:

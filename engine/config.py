@@ -52,3 +52,17 @@ def project_path(relative: str | Path) -> Path:
 def get_path(cfg: dict[str, Any], key: str) -> Path:
     """Return ``cfg['paths'][key]`` as an absolute Path."""
     return project_path(cfg["paths"][key])
+
+
+def resolve_model_path(cfg: dict[str, Any], model: str | None) -> Path | None:
+    """'material' -> None; 'auto' -> models/best.pt, else latest.pt, else None; otherwise a path."""
+    model = (model or "auto").strip()
+    if model.lower() == "material":
+        return None
+    if model.lower() == "auto":
+        models = get_path(cfg, "models")
+        for name in ("best.pt", "latest.pt"):
+            if (models / name).is_file():
+                return models / name
+        return None
+    return project_path(model)
