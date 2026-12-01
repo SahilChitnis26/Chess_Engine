@@ -157,7 +157,7 @@ class App:
 
         path = resolve_model_path(self.cfg, self.cfg["engine"]["model"])
         if path is None:
-            return "material (no trained model yet)"
+            return "material (no promoted model yet)"
         if not path.is_file():
             return f"material ({path.name} not found)"
         return f"network ({path.name}, loaded when the game starts)"
@@ -355,11 +355,10 @@ class App:
             self.train_status = "No new games to train on."
         elif task.result is None:
             self.train_status = "No trainable moves in the new games."
-        elif (str(self.cfg["engine"]["model"]).lower() == "auto"
-              and (get_path(self.cfg, "models") / "best.pt").is_file()):
-            self.train_status = "Saved latest.pt. Games use best.pt until evaluate promotes it."
+        elif str(self.cfg["engine"]["model"]).lower() == "auto":
+            self.train_status = "Saved latest.pt. Run evaluate to promote it."
         else:
-            self.train_status = "Saved latest.pt. New games will use it."
+            self.train_status = "Saved latest.pt."
             self.eval_engine = None  # next engines pick up the new model
         self.evaluator_hint = self._evaluator_hint()
 
@@ -372,7 +371,7 @@ class App:
             s.black = engine.name
         else:
             s.white = engine.name
-        if engine.fallback_reason and engine.fallback_reason != "no trained model yet":
+        if engine.fallback_reason and engine.fallback_reason != "no promoted model yet":
             self.engine_notice = _short_notice(engine.fallback_reason)
 
     def flip(self) -> None:

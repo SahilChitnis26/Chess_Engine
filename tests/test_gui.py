@@ -251,6 +251,7 @@ def test_train_button_only_after_game_and_nonblocking(app, monkeypatch):
         stop_event.wait(0.6)
         return Path(cfg["paths"]["models"]) / "model_fake.pt"
     monkeypatch.setattr(tr, "finetune_on_played_games", slow_finetune)
+    app.cfg["engine"]["model"] = "auto"  # auto only uses a promoted best.pt -> message says to evaluate
     t0 = time.monotonic()
     _train_button(app).on_click()
     app.step([])
@@ -262,7 +263,7 @@ def test_train_button_only_after_game_and_nonblocking(app, monkeypatch):
     while app.train_task is not None and time.time() < deadline:
         app.step([])
         time.sleep(0.02)
-    assert app.train_status == "Saved latest.pt. New games will use it."
+    assert app.train_status == "Saved latest.pt. Run evaluate to promote it."
 
 
 def test_train_button_no_new_games(app, cfg):

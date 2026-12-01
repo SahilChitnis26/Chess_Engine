@@ -111,14 +111,16 @@ def test_network_engine_finds_mate_in_one(net_cfg, tiny_path, fen, mate):
 def test_auto_without_checkpoint_falls_back(net_cfg):
     eng = Engine(net_cfg, model="auto", difficulty="easy")
     assert not eng.uses_network and isinstance(eng.evaluator, MaterialEvaluator)
-    assert eng.fallback_reason == "no trained model yet"
+    assert eng.fallback_reason == "no promoted model yet"
     assert Engine(net_cfg, model="material").fallback_reason is None
 
 
 def test_auto_prefers_best_then_latest(net_cfg):
     models = Path(net_cfg["paths"]["models"])
     save_checkpoint(_tiny(1), models / "latest.pt")
-    assert ne.resolve_model_path(net_cfg, "auto") == models / "latest.pt"
+    assert ne.resolve_model_path(net_cfg, "auto") is None  # unpromoted latest.pt is not used automatically
+    assert not Engine(net_cfg, model="auto", difficulty="easy").uses_network
+    assert ne.resolve_model_path(net_cfg, "latest") == models / "latest.pt"
     save_checkpoint(_tiny(2), models / "best.pt")
     assert ne.resolve_model_path(net_cfg, "auto") == models / "best.pt"
     assert "best.pt" in Engine(net_cfg, model="auto", difficulty="easy").name

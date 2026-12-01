@@ -55,14 +55,19 @@ def get_path(cfg: dict[str, Any], key: str) -> Path:
 
 
 def resolve_model_path(cfg: dict[str, Any], model: str | None) -> Path | None:
-    """'material' -> None; 'auto' -> models/best.pt, else latest.pt, else None; otherwise a path."""
+    """'material' -> None; 'auto' -> models/best.pt if it exists, else None (material);
+    'latest' -> models/latest.pt; anything else is a checkpoint path.
+
+    Only a promoted model (best.pt) is used automatically: a freshly trained latest.pt has to
+    beat the current best (or the material engine) in `main.py evaluate` first.
+    """
     model = (model or "auto").strip()
     if model.lower() == "material":
         return None
+    models = get_path(cfg, "models")
     if model.lower() == "auto":
-        models = get_path(cfg, "models")
-        for name in ("best.pt", "latest.pt"):
-            if (models / name).is_file():
-                return models / name
-        return None
+        best = models / "best.pt"
+        return best if best.is_file() else None
+    if model.lower() == "latest":
+        return models / "latest.pt"
     return project_path(model)

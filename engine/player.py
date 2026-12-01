@@ -53,7 +53,7 @@ class Engine:
         path = resolve_model_path(self.cfg, model)
         if path is None:
             if str(model).strip().lower() == "auto":
-                self.fallback_reason = "no trained model yet"
+                self.fallback_reason = "no promoted model yet"
             return material
         if not path.is_file():
             self.fallback_reason = f"model not found: {path.name}"

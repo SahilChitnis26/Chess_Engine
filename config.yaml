@@ -20,7 +20,8 @@ model:
   value_hidden: 128       # hidden units in the value head
 
 engine:
-  # auto = models/best.pt, else models/latest.pt, else material evaluation.
+  # auto = models/best.pt (a model promoted by `main.py evaluate`), else material evaluation.
+  # latest = models/latest.pt (newest trained, possibly unpromoted).
   # Can also be a path to a checkpoint, or "material" to force the fallback.
   model: auto
   draw_accept_below_cp: -50   # engine accepts a draw offer when its eval (cp, its own view) is below this
