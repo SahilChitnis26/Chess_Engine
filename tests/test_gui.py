@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import chess
 import pygame
@@ -229,3 +230,71 @@ def test_short_notice_keeps_exception_type(app):
     assert n.endswith("(UnpicklingError)") and "..." in n
     assert app.theme.small.size(n)[0] <= int(app.cfg["gui"]["panel_width"])
     assert _short_notice("model not found: best.pt") == "Using material: best.pt not found"
+
+
+def _train_button(app):
+    return next(b for b in app.game_buttons if b.label in ("Train on my games", "Training..."))
+
+
+def test_train_button_only_after_game_and_nonblocking(app, monkeypatch):
+    import training.train as tr
+    app.start_hvh()
+    assert not _train_button(app).visible
+    click(app, center(app, chess.E2))
+    click(app, center(app, chess.E4))
+    app.session.resign(chess.BLACK)
+    app.step([])
+    assert _train_button(app).visible and _train_button(app).enabled
+
+    def slow_finetune(cfg, epochs=None, fresh=False, stop_event=None, progress=None):
+        progress(0.5, "epoch 1/2, loss 1.000")
+        stop_event.wait(0.6)
+        return Path(cfg["paths"]["models"]) / "model_fake.pt"
+    monkeypatch.setattr(tr, "finetune_on_played_games", slow_finetune)
+    t0 = time.monotonic()
+    _train_button(app).on_click()
+    app.step([])
+    assert time.monotonic() - t0 < 0.3
+    assert app.train_task is not None and not _train_button(app).enabled
+    app.to_menu()  # training keeps running across screens
+    assert app.train_task is not None
+    deadline = time.time() + 5
+    while app.train_task is not None and time.time() < deadline:
+        app.step([])
+        time.sleep(0.02)
+    assert app.train_status == "Saved latest.pt. New games will use it."
+
+
+def test_train_button_no_new_games(app, cfg):
+    from training.game_store import load_trained_index  # noqa: F401 - ensures module import works
+    app.start_hvh()
+    app.session.resign(chess.WHITE)  # 0-move game is saved but has nothing to train... still "new"
+    app.step([])
+    import training.game_store as gs
+    gs.mark_trained(cfg, gs.untrained_games(cfg), "x.pt")
+    t0 = time.monotonic()
+    _train_button(app).on_click()
+    assert time.monotonic() - t0 < 0.1  # counting/hashing happens in the worker thread
+    deadline = time.time() + 10
+    while app.train_task is not None and time.time() < deadline:
+        app.step([])
+        time.sleep(0.02)
+    assert app.train_status == "No new games to train on."
+
+
+def test_train_failure_reported(app, monkeypatch):
+    import training.train as tr
+    app.start_hvh()
+    click(app, center(app, chess.E2))
+    click(app, center(app, chess.E4))
+    app.session.resign(chess.BLACK)
+
+    def fail(cfg, **kw):
+        raise tr.NoBaseModelError("no trained model to fine-tune")
+    monkeypatch.setattr(tr, "finetune_on_played_games", fail)
+    _train_button(app).on_click()
+    deadline = time.time() + 5
+    while app.train_task is not None and time.time() < deadline:
+        app.step([])
+        time.sleep(0.02)
+    assert app.train_status.startswith("Training failed: no trained model")

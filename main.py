@@ -27,8 +27,19 @@ def cmd_train(args: argparse.Namespace) -> int:
     cfg = load_config()
     log = logging.getLogger("train")
     if args.played:
-        log.error("fine-tuning on played games arrives in Phase 5")
-        return 2
+        from training.train import finetune_on_played_games
+
+        try:
+            path = finetune_on_played_games(cfg, epochs=args.epochs, fresh=args.fresh)
+        except (ValueError, OSError, RuntimeError) as exc:  # includes NoBaseModelError
+            log.error("%s", exc)
+            return 1
+        if path is None:
+            log.info("nothing to do: no new played games with trainable moves")
+        else:
+            log.info("fine-tuned model saved to %s (and models/latest.pt); run "
+                     "`python main.py evaluate` to decide whether it becomes best.pt", path)
+        return 0
     from training.train import train_from_datasets
 
     try:
@@ -38,6 +49,31 @@ def cmd_train(args: argparse.Namespace) -> int:
         log.error("%s", exc)
         return 1
     log.info("model saved to %s (and models/latest.pt)", path)
+    return 0
+
+
+def cmd_evaluate(args: argparse.Namespace) -> int:
+    from engine.config import load_config
+    from training.self_play import default_model_paths, evaluate_models
+
+    cfg = load_config()
+    log = logging.getLogger("evaluate")
+    default_a, default_b = default_model_paths(cfg)
+
+    def cli_path(arg: str | None, default: str) -> str:
+        if arg is None:
+            return default
+        if arg.strip().lower() == "material":
+            return "material"
+        return str(Path(arg).expanduser().resolve())  # relative to the current directory
+    try:
+        report = evaluate_models(cfg, cli_path(args.a, default_a), cli_path(args.b, default_b), games=args.games,
+                                 promote=not args.no_promote, seed=args.seed, depth=args.depth,
+                                 time_limit=args.time_limit)
+    except (ValueError, OSError, RuntimeError) as exc:
+        log.error("%s", exc)
+        return 1
+    print(report.summary())
     return 0
 
 
@@ -64,6 +100,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fresh", action="store_true", help="start from a new model instead of models/latest.pt")
     p.add_argument("--rebuild-cache", action="store_true", help="re-parse PGNs even if cached")
     p.set_defaults(func=cmd_train)
+
+    p = sub.add_parser("evaluate", help="play model A vs model B; promote A to best.pt if it wins enough")
+    p.add_argument("--a", help="model A (default models/latest.pt); 'material' for the fallback engine")
+    p.add_argument("--b", help="model B (default models/best.pt; material if best.pt doesn't exist)")
+    p.add_argument("--games", type=_positive_int, default=None, help="override evaluation.games")
+    p.add_argument("--depth", type=_positive_int, default=None, help="override evaluation.depth")
+    p.add_argument("--time-limit", type=float, default=None, help="seconds per move")
+    p.add_argument("--seed", type=int, default=0, help="seed for the random openings")
+    p.add_argument("--no-promote", action="store_true", help="report only; never touch best.pt")
+    p.set_defaults(func=cmd_evaluate)
     return parser
 
 

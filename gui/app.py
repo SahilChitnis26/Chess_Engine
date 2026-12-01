@@ -48,6 +48,9 @@ class BackgroundTask:
     def cancel(self) -> None:
         self.stop_event.set()
 
+    def join(self, timeout: float | None = None) -> None:
+        self._thread.join(timeout)
+
 
 class App:
     """Top-level application. Screens: 'menu', 'game'."""
@@ -102,9 +105,11 @@ class App:
         self.engine_loading: BackgroundTask | None = None   # Engine construction (may load a model)
         self.eval_loading: BackgroundTask | None = None
         self.draw_task: BackgroundTask | None = None
+        self.train_task: BackgroundTask | None = None        # survives game/menu changes
+        self.train_status = ""
         self.engine_notice = ""                             # persistent note, e.g. fallback reason
         self._claim_cache: tuple[Any, bool] = (None, False)
-        self.move_list = MoveList((self.panel_x, self.margin + 116, int(g["panel_width"]), 294))
+        self.move_list = MoveList((self.panel_x, self.margin + 116, int(g["panel_width"]), 288))
         self._build_menu()
 
     # =================================================================== menu
@@ -165,6 +170,8 @@ class App:
             ti.draw(self.screen, t)
         if self.message:
             draw_text(self.screen, self.message, (x, self.height - 40), t.small, (255, 180, 120))
+        if self.train_status:
+            draw_text(self.screen, self.train_status, (x, self.height - 60), t.small, (150, 220, 150))
 
     def handle_menu_event(self, event: pygame.event.Event) -> None:
         for ti in (self.name_white, self.name_black, self.pgn_path):
@@ -253,7 +260,7 @@ class App:
         assert s is not None
         x = self.panel_x
         w = (int(self.cfg["gui"]["panel_width"]) - 10) // 2
-        y = self.margin + 420
+        y = self.margin + 410
         hve = s.mode == MODE_HVE
         resign_color = lambda: (next(iter(s.human_colors)) if hve else s.board.turn)  # noqa: E731
 
@@ -279,6 +286,10 @@ class App:
             Button((x + w + 10, y + 84, w, 34), "Flip board", self.flip),
             Button((x, y + 126, w, 34), "Analyze Game", self.analyze_current,
                    enabled=lambda: len(s.board.move_stack) > 0),
+            Button((x + w + 10, y + 168, w, 34),
+                   lambda: "Training..." if self.train_task is not None else "Train on my games",
+                   self.start_training, enabled=lambda: self.train_task is None,
+                   visible=lambda: s.is_over),
         ]
         if not hve:
             self.game_buttons += [
@@ -301,6 +312,49 @@ class App:
         if self._claim_cache[0] != key:
             self._claim_cache = (key, s.can_claim_draw())
         return self._claim_cache[1]
+
+    def start_training(self) -> None:
+        """Fine-tune on saved games in a background thread (the GUI keeps running)."""
+        if self.train_task is not None:
+            return
+        cfg = self.cfg
+        self.train_status = "Preparing training..."
+
+        def job(stop: threading.Event) -> Any:
+            # Imports torch and hashes every saved game: keep it all off the main thread.
+            from training.game_store import untrained_games
+            from training.train import finetune_on_played_games
+
+            n = len(untrained_games(cfg))  # untrainable games are recorded as skipped after one attempt
+            if n == 0:
+                return "no-games"
+            self.train_status = f"Training on {n} new game(s)..."
+
+            def progress(frac: float, text: str) -> None:
+                self.train_status = f"Training: {text}"
+            return finetune_on_played_games(cfg, stop_event=stop, progress=progress)
+        self.train_task = BackgroundTask(job)
+
+    def _poll_training(self) -> None:
+        task = self.train_task
+        if task is None or not task.done:
+            return
+        self.train_task = None
+        from engine.config import get_path
+
+        if task.error is not None:
+            self.train_status = f"Training failed: {task.error}"
+        elif task.result == "no-games":
+            self.train_status = "No new games to train on."
+        elif task.result is None:
+            self.train_status = "No trainable moves in the new games."
+        elif (str(self.cfg["engine"]["model"]).lower() == "auto"
+              and (get_path(self.cfg, "models") / "best.pt").is_file()):
+            self.train_status = "Saved latest.pt. Games use best.pt until evaluate promotes it."
+        else:
+            self.train_status = "Saved latest.pt. New games will use it."
+            self.eval_engine = None  # next engines pick up the new model
+        self.evaluator_hint = self._evaluator_hint()
 
     def _engine_ready(self, engine: Engine) -> None:
         """Attach a freshly built engine to the current game (called on the main thread)."""
@@ -539,6 +593,9 @@ class App:
         self.move_list.draw(self.screen, t, s.san_moves())
         for b in self.game_buttons:
             b.draw(self.screen, t)
+        if self.train_status:
+            draw_text(self.screen, self.train_status, (x, self.height - self.margin - 21), t.small,
+                      (150, 220, 150), max_width=pw)
         if self.message:
             draw_text(self.screen, self.message, (x, self.height - self.margin - 4), t.small, (255, 180, 120),
                       max_width=pw)
@@ -553,6 +610,7 @@ class App:
                 self.handle_menu_event(event)
             elif self.screen_name == "game":
                 self.handle_game_event(event)
+        self._poll_training()
         if self.screen_name == "game":
             self.update_game()
         self.screen.fill(self.theme.c["background"])
@@ -568,6 +626,9 @@ class App:
             self.step()
             self.clock.tick(fps)
         self._cancel_tasks()
+        if self.train_task is not None:
+            self.train_task.cancel()  # unsaved training is discarded; nothing is marked as trained
+            self.train_task.join(timeout=15.0)  # let it stop cleanly (releases the training lock)
         pygame.quit()
 
 

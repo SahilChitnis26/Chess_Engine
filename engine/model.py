@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -105,8 +107,20 @@ def save_checkpoint(model: ChessNet, path: Path, meta: dict[str, Any] | None = N
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
     torch.save(payload, tmp)
-    tmp.replace(path)  # atomic on both Windows and POSIX
+    replace_with_retry(tmp, path)  # atomic on both Windows and POSIX
     return path
+
+
+def replace_with_retry(src: Path, dst: Path, attempts: int = 5, delay: float = 0.2) -> None:
+    """``os.replace`` that retries on PermissionError (Windows antivirus/indexer briefly locking files)."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if i == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 def load_checkpoint(path: Path, device: torch.device | None = None) -> tuple[ChessNet, dict[str, Any]]:
