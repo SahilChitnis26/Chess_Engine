@@ -62,3 +62,14 @@ def engine_score_win_prob(score: chess.engine.Score, k: float = DEFAULT_K) -> fl
     cp = score.score()
     assert cp is not None
     return win_prob(cp, k)
+
+
+def score_label(score: chess.engine.Score) -> str:
+    """Short human label: '+1.3', '-0.4', '#+3' (mating), '#-2' (getting mated), '#' (mate on board)."""
+    mate = score.mate()
+    if mate is not None:
+        if mate == 0:
+            return "#"
+        return f"#{'+' if mate > 0 else '-'}{abs(mate)}"
+    cp = score.score() or 0
+    return f"{cp / 100:+.1f}"

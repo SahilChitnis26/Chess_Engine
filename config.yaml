@@ -70,6 +70,10 @@ analysis:
   stockfish_path: null      # set per machine in config.local.yaml
   stockfish_depth: 16
   own_depth: 2
+  own_time_limit: null       # seconds per position for the own backend (null = fixed depth, deterministic)
+  stockfish_threads: 1
+  stockfish_hash_mb: 64
+  cache: true               # reuse saved analyses from data/cache/analysis/
   win_prob_k: 0.00368       # W(cp) = 1 / (1 + exp(-k * cp))
   thresholds:               # upper bounds on delta-W for each label
     excellent: 0.02
@@ -96,5 +100,11 @@ gui:
     button: [80, 80, 92]
     button_hover: [105, 105, 120]
     button_disabled: [60, 60, 66]
+    label_best: [129, 182, 76]
+    label_excellent: [96, 180, 140]
+    label_good: [150, 175, 200]
+    label_inaccuracy: [247, 198, 49]
+    label_mistake: [232, 138, 40]
+    label_blunder: [202, 52, 49]
   hvh_auto_flip: false
   hvh_show_eval: false

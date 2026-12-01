@@ -12,11 +12,13 @@ import pygame
 
 from engine.config import get_path, load_config
 from engine.player import Engine
-from engine.scoring import engine_score_win_prob
+from engine.scoring import engine_score_win_prob, score_label
+from analysis.analyzer import select_backend
+from gui.analysis_view import AnalysisScreen
 from gui.board_view import BoardView
 from gui.panels import Button, EvalBar, MoveList, TextInput, Theme, draw_text
 from gui.session import GameSession
-from training.game_store import MODE_HVE, MODE_HVH, list_played_games
+from training.game_store import MODE_HVE, MODE_HVH, build_game, list_played_games, load_game
 
 log = logging.getLogger(__name__)
 
@@ -40,7 +42,10 @@ class BackgroundTask:
         try:
             self.result = fn(self.stop_event)
         except BaseException as exc:  # noqa: BLE001 - report any failure to the GUI
-            log.exception("background task failed")
+            if type(exc).__name__ in ("AnalysisCancelled", "TrainingCancelled"):
+                log.debug("background task cancelled")
+            else:
+                log.exception("background task failed")
             self.error = exc
         finally:
             self.done = True
@@ -106,6 +111,8 @@ class App:
         self.eval_loading: BackgroundTask | None = None
         self.draw_task: BackgroundTask | None = None
         self.train_task: BackgroundTask | None = None        # survives game/menu changes
+        self.analysis_screen: AnalysisScreen | None = None
+        self.backend_factory = select_backend                 # replaceable in tests
         self.train_status = ""
         self.engine_notice = ""                             # persistent note, e.g. fallback reason
         self._claim_cache: tuple[Any, bool] = (None, False)
@@ -169,9 +176,9 @@ class App:
         for ti in (self.name_white, self.name_black, self.pgn_path):
             ti.draw(self.screen, t)
         if self.message:
-            draw_text(self.screen, self.message, (x, self.height - 40), t.small, (255, 180, 120))
-        if self.train_status:
-            draw_text(self.screen, self.train_status, (x, self.height - 60), t.small, (150, 220, 150))
+            draw_text(self.screen, self.message, (x, self.height - 26), t.small, (255, 180, 120))
+        elif self.train_status:
+            draw_text(self.screen, self.train_status, (x, self.height - 26), t.small, (150, 220, 150))
 
     def handle_menu_event(self, event: pygame.event.Event) -> None:
         for ti in (self.name_white, self.name_black, self.pgn_path):
@@ -413,7 +420,30 @@ class App:
             self.message = "Engine declined the draw."
 
     def analyze_current(self) -> None:
-        self.message = "Analysis mode is not built yet (Phase 6)."
+        """Review the current game (finished or not) without saving it; Back returns to the game."""
+        s = self.session
+        if s is None or not s.board.move_stack:
+            return
+        game = build_game(s.board.copy(), s.mode, s.white, s.black, s.result or "*", s.termination)
+        # Stop a running engine search (it restarts on its turn when we come back) but keep an
+        # engine that is still loading, a pending draw offer, and the eval-bar engine.
+        if self.engine_task is not None:
+            self.engine_task.cancel()
+            self.engine_task = None
+        self.eval_for_fen = None  # re-request the eval bar on return
+        self._open_analysis(game, back=self._back_to_game)
+
+    def _back_to_game(self) -> None:
+        self.analysis_screen = None
+        self.screen_name = "game"
+        self.selected = None
+        self.pending_promotion = None
+
+    def _open_analysis(self, game: chess.pgn.Game, back: Callable[[], None]) -> None:
+        if self.analysis_screen is not None:
+            self.analysis_screen.cancel()
+        self.analysis_screen = AnalysisScreen(self, game, back)
+        self.screen_name = "analysis"
 
     def open_last_game(self) -> None:
         games = list_played_games(cfg=self.cfg)
@@ -426,7 +456,24 @@ class App:
             self.open_analysis_file(Path(text).expanduser())
 
     def open_analysis_file(self, path: Path) -> None:
-        self.message = "Analysis mode is not built yet (Phase 6)."
+        path = Path(path)
+        if not path.is_file():
+            self.message = f"File not found: {path}"
+            return
+        try:
+            game = load_game(path)
+        except OSError as exc:
+            self.message = f"Cannot read {path.name}: {exc}"
+            return
+        if game is None or not any(True for _ in game.mainline_moves()):
+            self.message = f"No moves to analyse in {path.name}"
+            return
+        self.message = ""
+        self._open_analysis(game, back=self._analysis_to_menu)
+
+    def _analysis_to_menu(self) -> None:
+        self.analysis_screen = None
+        self.to_menu()
 
     # ------------------------------------------------------------- input
     def _try_move(self, from_sq: chess.Square, to_sq: chess.Square) -> bool:
@@ -610,14 +657,20 @@ class App:
                 self.handle_menu_event(event)
             elif self.screen_name == "game":
                 self.handle_game_event(event)
+            elif self.screen_name == "analysis" and self.analysis_screen is not None:
+                self.analysis_screen.handle(event)
         self._poll_training()
         if self.screen_name == "game":
             self.update_game()
+        elif self.screen_name == "analysis" and self.analysis_screen is not None:
+            self.analysis_screen.update()
         self.screen.fill(self.theme.c["background"])
         if self.screen_name == "menu":
             self.draw_menu()
         elif self.screen_name == "game":
             self.draw_game()
+        elif self.screen_name == "analysis" and self.analysis_screen is not None:
+            self.analysis_screen.draw(self.screen)
         pygame.display.flip()
 
     def run(self) -> None:
@@ -626,6 +679,9 @@ class App:
             self.step()
             self.clock.tick(fps)
         self._cancel_tasks()
+        if self.analysis_screen is not None and self.analysis_screen.task is not None:
+            self.analysis_screen.cancel()
+            self.analysis_screen.task.join(timeout=5.0)  # don't leave Stockfish running
         if self.train_task is not None:
             self.train_task.cancel()  # unsaved training is discarded; nothing is marked as trained
             self.train_task.join(timeout=15.0)  # let it stop cleanly (releases the training lock)
@@ -649,13 +705,7 @@ def _short_notice(reason: str, max_name: int = 12) -> str:
 
 
 def _score_label(score: chess.engine.Score) -> str:
-    mate = score.mate()
-    if mate is not None:
-        if mate == 0:
-            return "#"
-        return f"#{'+' if mate > 0 else '-'}{abs(mate)}"
-    cp = score.score() or 0
-    return f"{cp / 100:+.1f}"
+    return score_label(score)
 
 
 def main() -> None:

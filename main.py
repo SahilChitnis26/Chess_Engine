@@ -77,6 +77,51 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_analyze(cfg: dict, path: str, backend: str | None = None, depth: int | None = None,
+                use_cache: bool = True) -> tuple[int, str]:
+    """Analyse the first game in ``path``; returns (exit code, report or error text)."""
+    from analysis.analyzer import BackendError, analyze_game_cached, select_backend
+    from analysis.report import text_report
+    from training.game_store import load_game
+
+    log = logging.getLogger("analyze")
+    p = Path(path).expanduser()
+    if not p.is_file():
+        return 1, f"file not found: {p}"
+    try:
+        game = load_game(p)
+    except OSError as exc:
+        return 1, f"cannot read {p}: {exc}"
+    if game is None:
+        return 1, f"no game found in {p}"
+    try:
+        be = select_backend(cfg, backend, depth)
+    except (BackendError, ValueError) as exc:
+        return 1, str(exc)
+
+    def progress(i: int, n: int) -> None:
+        if i % 10 == 0 or i == n:
+            log.info("analysed %d/%d moves", i, n)
+    try:
+        analysis = analyze_game_cached(game, be, cfg, use_cache=use_cache, progress=progress)
+    except (BackendError, ValueError) as exc:
+        return 1, str(exc)
+    finally:
+        be.close()
+    return 0, text_report(analysis)
+
+
+def cmd_analyze(args: argparse.Namespace) -> int:
+    from engine.config import load_config
+
+    code, text = run_analyze(load_config(), args.path, args.backend, args.depth, not args.no_cache)
+    if code:
+        logging.getLogger("analyze").error("%s", text)
+    else:
+        print(text)
+    return code
+
+
 def _positive_int(text: str) -> int:
     value = int(text)
     if value < 1:
@@ -110,6 +155,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=0, help="seed for the random openings")
     p.add_argument("--no-promote", action="store_true", help="report only; never touch best.pt")
     p.set_defaults(func=cmd_evaluate)
+
+    p = sub.add_parser("analyze", help="label every move of a game (Best ... Blunder) and print a report")
+    p.add_argument("path", help="PGN file (the first game is analysed)")
+    p.add_argument("--backend", choices=["auto", "own", "stockfish"], default=None,
+                   help="override analysis.backend")
+    p.add_argument("--depth", type=_positive_int, default=None, help="search depth for the backend")
+    p.add_argument("--no-cache", action="store_true", help="ignore and don't write the analysis cache")
+    p.set_defaults(func=cmd_analyze)
     return parser
 
 

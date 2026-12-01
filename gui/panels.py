@@ -140,6 +140,7 @@ class MoveList:
         self.rect = pygame.Rect(rect)
         self.scroll = 0          # first visible row
         self._follow = True
+        self._last_current: int | None = -2
 
     def handle(self, event: pygame.event.Event, n_rows: int) -> bool:
         if event.type == pygame.MOUSEWHEEL and self.rect.collidepoint(pygame.mouse.get_pos()):
@@ -163,12 +164,14 @@ class MoveList:
         pygame.draw.rect(surface, (35, 35, 40), self.rect, border_radius=4)
         n_rows = (len(sans) + 1) // 2
         visible = self.rect.height // self.ROW_H
-        if current is not None:
-            row = current // 2
-            if row < self.scroll:
-                self.scroll = row
-            elif row >= self.scroll + visible:
-                self.scroll = row - visible + 1
+        if labels is not None or current is not None:  # review mode: follow the cursor when it moves
+            if current != self._last_current:
+                self._last_current = current
+                row = (current // 2) if current is not None else 0
+                if row < self.scroll:
+                    self.scroll = row
+                elif row >= self.scroll + visible:
+                    self.scroll = row - visible + 1
         elif self._follow:
             self.scroll = max(0, n_rows - visible)
         col_w = (self.rect.width - 40) // 2
@@ -187,9 +190,12 @@ class MoveList:
                 if labels and ply < len(labels):
                     sym, color = labels[ply]
                     if sym:
-                        pygame.draw.circle(surface, color, (x + col_w - 18, y + 8), 8)
-                        draw_text(surface, sym, (x + col_w - 18, y + 8), theme.mono, (15, 15, 15),
-                                  center=True)
+                        img = theme.mono.render(sym, True, (15, 15, 15))
+                        w = max(18, img.get_width() + 8)
+                        pill = pygame.Rect(0, 0, w, 17)
+                        pill.center = (x + col_w - 20, y + 8)
+                        pygame.draw.rect(surface, color, pill, border_radius=8)
+                        surface.blit(img, img.get_rect(center=pill.center))
 
 
 class EvalBar:
@@ -260,4 +266,5 @@ def draw_progress(surface: pygame.Surface, theme: Theme, rect: pygame.Rect, frac
     inner = pygame.Rect(rect.x, rect.y, int(rect.width * max(0.0, min(1.0, fraction))), rect.height)
     pygame.draw.rect(surface, (90, 150, 240), inner, border_radius=4)
     if text:
-        draw_text(surface, text, rect.center, theme.small, theme.c["text"], center=True)
+        draw_text(surface, text, rect.center, theme.small, theme.c["text"], center=True,
+                  max_width=rect.width - 8)

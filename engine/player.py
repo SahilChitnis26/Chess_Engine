@@ -100,12 +100,12 @@ class Engine:
         """Convert a search score to a python-chess Score (same perspective)."""
         return search_score_to_engine_score(score, self.mate_score, self.k)
 
-    def evaluate(self, board: chess.Board, depth: int | None = None,
-                 time_limit: float | None = None) -> chess.engine.PovScore:
+    def evaluate(self, board: chess.Board, depth: int | None = None, time_limit: float | None = None,
+                 stop_event: threading.Event | None = None) -> chess.engine.PovScore:
         """Evaluate ``board``; returns a PovScore (use ``.white()`` / ``.pov(color)``)."""
         if board.is_checkmate():
             return chess.engine.PovScore(chess.engine.Mate(-0), board.turn)
         if board.is_game_over(claim_draw=True):
             return chess.engine.PovScore(chess.engine.Cp(0), board.turn)
-        result = self.search(board, depth=depth, time_limit=time_limit)
+        result = self.search(board, depth=depth, time_limit=time_limit, stop_event=stop_event)
         return chess.engine.PovScore(self.to_engine_score(result.score), board.turn)
