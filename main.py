@@ -34,11 +34,18 @@ def cmd_train(args: argparse.Namespace) -> int:
     try:
         path = train_from_datasets(Path(args.data), cfg, fresh=args.fresh, epochs=args.epochs,
                                    rebuild_cache=args.rebuild_cache)
-    except ValueError as exc:
+    except (ValueError, OSError, RuntimeError) as exc:  # bad data, unreadable files, corrupt checkpoint
         log.error("%s", exc)
         return 1
     log.info("model saved to %s (and models/latest.pt)", path)
     return 0
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--data", help="PGN file or directory (e.g. data/datasets)")
     src.add_argument("--played", action="store_true", help="fine-tune on games played in the app")
-    p.add_argument("--epochs", type=int, default=None, help="override training.epochs")
+    p.add_argument("--epochs", type=_positive_int, default=None, help="override training.epochs")
     p.add_argument("--fresh", action="store_true", help="start from a new model instead of models/latest.pt")
     p.add_argument("--rebuild-cache", action="store_true", help="re-parse PGNs even if cached")
     p.set_defaults(func=cmd_train)

@@ -25,10 +25,12 @@ from engine.config import get_path
 from engine.encoding import NUM_PLANES, encode_board, move_to_index
 
 log = logging.getLogger(__name__)
+_MANIFEST_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
 
 ENCODING_VERSION = 1           # bump whenever encoding.py changes -> invalidates caches
 BIT_PLANES = NUM_PLANES - 1    # planes 0..17 are binary
 PACKED_BYTES = BIT_PLANES * 64 // 8  # 144
+_PACK_BLOCK = 1000             # positions encoded as float32 before being bit-packed
 _STANDARD_VARIANTS = {"standard", "chess", "from position"}
 _RESULT_WHITE_VALUE = {"1-0": 1, "0-1": -1, "1/2-1/2": 0}
 
@@ -176,6 +178,9 @@ def iter_games(path: Path, opts: ParseOptions, stats: ParseStats | None = None,
             if game.next() is None:
                 stats.skipped_empty += 1
                 continue
+            if any(not m for m in game.mainline_moves()):  # null moves ("--")
+                stats.skipped_errors += 1
+                continue
             stats.accepted += 1
             if log_every and stats.accepted % log_every == 0:
                 log.info("%s: %d games read", path.name, stats.accepted)
@@ -236,52 +241,100 @@ def build_cache(path: Path, opts: ParseOptions, cache_root: Path, shard_size: in
 
     stats = ParseStats()
     shards: list[dict[str, Any]] = []
-    buf_planes: list[np.ndarray] = []
-    buf_pol: list[int] = []
-    buf_val: list[int] = []
+    packed: list[PackedArrays] = []   # packed blocks waiting to form a shard
+    packed_n = 0
+    block: list[tuple[np.ndarray, int, int]] = []
+
+    def pack_block() -> None:
+        nonlocal packed_n
+        if block:
+            bits, hm = pack_planes(np.stack([b[0] for b in block]))
+            packed.append(PackedArrays(bits, hm, np.asarray([b[1] for b in block], np.int16),
+                                       np.asarray([b[2] for b in block], np.int8)))
+            packed_n += len(block)
+            block.clear()
 
     def flush() -> None:
-        if not buf_planes:
+        nonlocal packed_n
+        pack_block()
+        if not packed_n:
             return
-        bits, hm = pack_planes(np.stack(buf_planes))
-        arr = PackedArrays(bits, hm, np.asarray(buf_pol, np.int16), np.asarray(buf_val, np.int8))
+        arr = PackedArrays.concat(packed)
         name = f"shard_{len(shards):05d}.npz"
         arr.save(tmp / name)
         shards.append({"file": name, "positions": len(arr)})
-        buf_planes.clear()
-        buf_pol.clear()
-        buf_val.clear()
+        packed.clear()
+        packed_n = 0
 
     for game in iter_games(path, opts, stats, log_every):
-        for p, i, v in game_positions(game, opts.skip_plies):
-            buf_planes.append(p)
-            buf_pol.append(i)
-            buf_val.append(v)
-            if len(buf_planes) >= shard_size:
+        for row in game_positions(game, opts.skip_plies):
+            block.append(row)
+            if len(block) >= _PACK_BLOCK:
+                pack_block()
+            if packed_n + len(block) >= shard_size:
                 flush()
     flush()
-    info = {"source": str(Path(path).resolve()), "encoding_version": ENCODING_VERSION,
+    src_stat = Path(path).stat()
+    info = {"source": str(Path(path).resolve()), "source_size": src_stat.st_size,
+            "source_mtime_ns": src_stat.st_mtime_ns, "encoding_version": ENCODING_VERSION,
             "options": asdict(opts),
             "stats": stats.as_dict(), "positions": sum(s["positions"] for s in shards), "shards": shards}
     with (tmp / "manifest.json").open("w", encoding="utf-8") as fh:
         json.dump(info, fh, indent=2)
     tmp.rename(final)
+    _remove_stale_siblings(final, info["source"])
     log.info("cached %s: %d games, %d positions, %d shards (skipped: %s)", Path(path).name,
              stats.accepted, info["positions"], len(shards),
              {k: v for k, v in stats.as_dict().items() if k != "accepted"})
     return shards_from_manifest(final / "manifest.json")
 
 
+def _read_manifest(manifest: Path) -> dict[str, Any]:
+    manifest = Path(manifest)
+    key = (str(manifest), manifest.stat().st_mtime_ns)
+    info = _MANIFEST_CACHE.get(key)
+    if info is None:
+        with manifest.open("r", encoding="utf-8") as fh:
+            info = json.load(fh)
+        _MANIFEST_CACHE[key] = info
+    return info
+
+
+def _manifest_is_current(info: dict[str, Any]) -> bool:
+    """False for caches built with an old encoding or from a source file that has since changed."""
+    if info.get("encoding_version") != ENCODING_VERSION:
+        return False
+    src = Path(info.get("source", ""))
+    if src.is_file():
+        st = src.stat()
+        return st.st_size == info.get("source_size") and st.st_mtime_ns == info.get("source_mtime_ns")
+    return True  # source deleted: the cached positions are still valid training data
+
+
+def _remove_stale_siblings(final: Path, source: str) -> None:
+    """Delete other caches of the same source file (older versions/filters) and stray .tmp dirs."""
+    for d in final.parent.iterdir():
+        if d == final or not d.is_dir():
+            continue
+        if d.name.endswith(".tmp"):
+            shutil.rmtree(d, ignore_errors=True)
+            continue
+        m = d / "manifest.json"
+        try:
+            if m.is_file() and _read_manifest(m).get("source") == source:
+                shutil.rmtree(d, ignore_errors=True)
+        except (OSError, ValueError):
+            continue
+
+
 def shards_from_manifest(manifest: Path) -> list[Path]:
-    with Path(manifest).open("r", encoding="utf-8") as fh:
-        info = json.load(fh)
-    return [manifest.parent / s["file"] for s in info["shards"]]
+    info = _read_manifest(manifest)
+    return [Path(manifest).parent / s["file"] for s in info["shards"]]
 
 
 def shard_length(shard: Path) -> int:
     """Number of positions in a shard (read from its manifest)."""
-    with (Path(shard).parent / "manifest.json").open("r", encoding="utf-8") as fh:
-        info = json.load(fh)
+    info = _read_manifest(Path(shard).parent / "manifest.json")
     for s in info["shards"]:
         if s["file"] == Path(shard).name:
             return int(s["positions"])
@@ -316,6 +369,13 @@ def all_cached_shards(cfg: dict[str, Any]) -> list[Path]:
         return []
     out: list[Path] = []
     for manifest in sorted(root.glob("*/manifest.json")):
+        if manifest.parent.name.endswith(".tmp"):
+            continue
+        try:
+            if not _manifest_is_current(_read_manifest(manifest)):
+                continue
+        except (OSError, ValueError):
+            continue
         out += shards_from_manifest(manifest)
     return out
 

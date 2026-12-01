@@ -20,13 +20,33 @@ After implementing any feature, fix, or change:
    break on Mac vs. Windows.
 6. **Report at the end** of each task: what you tested, what passed, and any bugs
    found and fixed, or known issues you couldn't fix.
-## Subagents
 
-Use subagents when they help, without waiting to be asked:
-- Use the Explore subagent to search the codebase before changing code you haven't read.
-- Use the Plan subagent before starting a new roadmap phase or any change touching several modules.
-- After finishing a feature, use a subagent to review the changes for bugs with fresh eyes,
-  separate from the one that wrote the code.
-- Don't use subagents for small, single-file edits.
 If something is ambiguous or a fix would require changing the design in the
 planning doc, ask before proceeding.
+
+## Subagents
+
+Use subagents regularly, without waiting to be asked, to keep the main context clean.
+Delegate anything that means reading lots of files, long test output, or open-ended
+investigation, and have the subagent report back only a short summary.
+
+- **Explore** subagent before changing code you haven't read this session.
+- **Plan** subagent before starting each new roadmap phase or any change spanning several modules.
+- **test-runner** after every code change.
+- **bug-reviewer** after finishing each feature, before committing (fresh eyes, separate from
+  whoever wrote the code).
+- Do small, single-file edits yourself; don't use subagents for them.
+
+### Creating subagents
+
+- Create a new subagent when a job keeps coming up that no existing one fits. Save it as a
+  Markdown file in `.claude/agents/` in the same format as `test-runner.md` and
+  `bug-reviewer.md`: `name`, a specific `description` saying when to use it (include
+  "Use proactively" when it should run without being asked), the fewest `tools` it needs,
+  and a focused system prompt.
+- Read-only reviewer/checker agents must not get Edit or Write.
+- Don't create near-duplicates; update an existing subagent instead.
+- Candidates, created only once actually needed: training-checker, encoding-checker,
+  gui-checker, analysis-checker (Phase 6).
+- Tell the user whenever a subagent is added or changed, and add a one-line entry to the
+  Decisions Log in `chess_engine_planning.md`.

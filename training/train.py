@@ -83,6 +83,8 @@ def fit(model: ChessNet, dataset: ShardDataset, tc: TrainConfig, device: torch.d
     """Train ``model`` in place for ``tc.epochs`` epochs; returns per-epoch loss dicts."""
     if dataset.num_positions == 0:
         raise ValueError("no training positions")
+    if tc.epochs < 1:
+        raise ValueError(f"epochs must be >= 1 (got {tc.epochs})")
     torch.manual_seed(tc.seed)
     model.to(device)
     opt = torch.optim.Adam(model.parameters(), lr=tc.lr, weight_decay=tc.weight_decay)
@@ -146,6 +148,7 @@ def train_from_datasets(data: Path, cfg: dict[str, Any], fresh: bool = False, ep
         raise ValueError(f"no usable training positions in {data} (check filters in config.yaml)")
     device = select_device(cfg.get("device", "auto"))
     log.info("training on %d positions from %d file(s), device %s", dataset.num_positions, len(pgns), device)
+    torch.manual_seed(tc.seed)  # seeds a fresh model's initial weights too
     model, prev_meta = load_or_init(cfg, device, fresh)
     history = fit(model, dataset, tc, device)
     meta = {

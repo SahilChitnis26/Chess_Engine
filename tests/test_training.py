@@ -304,3 +304,86 @@ def test_cli_parser():
     assert args.data == "x" and args.fresh and args.epochs == 3 and not args.played
     with pytest.raises(SystemExit):
         build_parser().parse_args(["train", "--data", "x", "--played"])
+
+
+# ------------------------------------------------------- review regressions
+NULL_MOVE = """[Event "t"]
+[Result "1-0"]
+
+1. e4 -- 2. d4 e5 1-0
+
+"""
+CHESS960 = """[Event "t"]
+[Variant "Chess960"]
+[FEN "bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9"]
+[SetUp "1"]
+[Result "1-0"]
+
+9. g3 Nc7 1-0
+
+"""
+
+
+def test_null_moves_and_chess960_rejected(tmp_path):
+    path = write(tmp_path, "odd.pgn", NULL_MOVE, CHESS960, SCHOLAR)
+    stats = ParseStats()
+    games = list(iter_games(path, ParseOptions(), stats))
+    assert len(games) == 1 and stats.skipped_errors == 1 and stats.skipped_headers == 1
+
+
+@pytest.mark.parametrize("encoding,newline,prefix", [
+    ("utf-8", "\r\n", ""), ("latin-1", "\n", ""), ("utf-8", "\n", "﻿")])
+def test_crlf_latin1_bom_files(tmp_path, encoding, newline, prefix):
+    text = prefix + SCHOLAR.replace('"B"', '"Bjørn"') + DRAW
+    p = tmp_path / "enc.pgn"
+    p.write_bytes(text.replace("\n", newline).encode(encoding))
+    games = list(iter_games(p, ParseOptions()))
+    assert [g.headers["Result"] for g in games] == ["1-0", "1/2-1/2"]
+
+
+def test_stale_and_tmp_caches_excluded(cfg, tmp_path):
+    cfg = tiny_cfg(cfg)
+    data = tmp_path / "datasets"
+    data.mkdir()
+    pgn = write(data, "a.pgn", SCHOLAR)
+    root = Path(cfg["paths"]["cache"]) / "datasets"
+    ds.prepare_dataset(data, cfg)
+    with pgn.open("a", encoding="utf-8") as fh:
+        fh.write(DRAW)
+    cfg["training"]["skip_opening_moves"] = 1
+    ds.prepare_dataset(data, cfg)
+    assert len([d for d in root.iterdir() if d.is_dir()]) == 1  # old cache removed
+    # simulated crash: a .tmp dir with a manifest must not be used
+    crashed = root / "a_deadbeef.tmp"
+    crashed.mkdir()
+    (crashed / "manifest.json").write_text('{"shards": [{"file": "x.npz", "positions": 5}]}')
+    shards = ds.all_cached_shards(cfg)
+    assert shards and all(".tmp" not in s.parent.name for s in shards)
+    assert sum(ds.shard_length(s) for s in shards) == 6 + 3  # skip 1 ply: scholar 7-1, draw 4-1
+    # a source file changed after caching -> that cache is stale and skipped
+    with pgn.open("a", encoding="utf-8") as fh:
+        fh.write(DRAW)
+    assert ds.all_cached_shards(cfg) == []
+
+
+def test_epochs_must_be_positive(cfg, tmp_path):
+    from engine.model import build_model
+    cfg = tiny_cfg(cfg)
+    tc = TrainConfig.from_config(cfg)
+    tc.epochs = 0
+    arr = positions_from_games([chess.pgn.read_game(io.StringIO(SCHOLAR))], ParseOptions())
+    with pytest.raises(ValueError):
+        fit(build_model(cfg), ShardDataset([arr], 8), tc, torch.device("cpu"))
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["train", "--data", "x", "--epochs", "0"])
+
+
+def test_multiworker_positions_exact(tmp_path):
+    pgn = random_games_pgn(tmp_path / "r.pgn", 4, seed=5, max_plies=20)
+    shards = build_cache(pgn, ParseOptions(), tmp_path / "c", shard_size=7)
+    d = ShardDataset(shards, batch_size=3, seed=0)
+
+    def rows(nw):
+        x, p, v = _collect(d, nw)
+        return sorted((int(pi), float(vi), x[i].numpy().tobytes()) for i, (pi, vi) in enumerate(zip(p, v)))
+    assert rows(0) == rows(2)
