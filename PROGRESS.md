@@ -29,7 +29,7 @@ The whole project was built in this session, so the net change is all additions.
 
 The 40 files in Phase 1 include the 12 piece images and empty package/placeholder files. Also outside these numbers:
 
-- **Uncommitted:** +31 / −6 lines in `analysis/analyzer.py`, `config.yaml` and `tests/test_analysis.py`. This is a time cap on Stockfish searches (see "What's left").
+- **Discarded:** a Stockfish time-cap attempt (+31 / −6 lines) hung in testing and was removed; see "What's left".
 - **Deleted before git existed:** the original `board.py` (~60 lines), the empty `rules.py`, and the 4 mismatched piece PNGs. You asked for these to be removed; they were never tracked in git.
 
 Net lines by area:
@@ -108,8 +108,10 @@ Net lines by area:
 
 ## What's left
 
+**Start here next time**
+- **Stockfish search time cap doesn't work yet.** If Stockfish stops responding, analysis waits forever. A first attempt capped each search at `analysis.stockfish_max_time` (a time limit on the search plus a startup timeout). Its test uses a fake engine that answers the setup commands but never replies to searches. That test still hung past 60 s, so the attempt was discarded and nothing was committed. The cause hasn't been diagnosed. It may be that python-chess doesn't enforce the search time limit itself, or that shutting down the silent engine blocks. Next step: find where it blocks, and enforce the timeout ourselves if needed (e.g. a watchdog that kills the engine process).
+
 **Needs your decision**
-- **Stockfish search time cap (uncommitted).** If Stockfish stops responding, analysis currently waits forever. The fix caps each position at `analysis.stockfish_max_time` (30 s) and was written to disk, but you stopped that step, so it is neither tested nor committed. Keep it or discard it?
 - **Git identity.** Your git user name and email aren't set, so commits have an automatic author.
 - **GitHub remote.** None is configured, so nothing has been pushed.
 
