@@ -1,0 +1,12 @@
+# Copy this file to config.local.yaml and edit it for this machine.
+# config.local.yaml is gitignored. Any key here overrides the same key in config.yaml.
+
+# device: mps            # auto | cpu | cuda | mps
+
+# analysis:
+#   stockfish_path: /opt/homebrew/bin/stockfish                 # Mac (Homebrew)
+#   stockfish_path: C:/Tools/stockfish/stockfish-windows-x86-64.exe   # Windows
+#   stockfish_depth: 18
+
+# training:
+#   batch_size: 512

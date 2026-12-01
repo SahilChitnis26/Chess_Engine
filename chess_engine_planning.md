@@ -1,0 +1,305 @@
+# Chess Engine — Planning Document
+
+> **For Claude Code:** This file lives in the root of the chess engine project. Read it fully before making changes. Build the project in the phases listed under **Roadmap**, finishing and testing each phase before starting the next. When a decision isn't covered here, pick the simplest option that works and note it under **Decisions Log** at the bottom of this file.
+
+---
+
+## 1. Goals
+
+The engine must provide four core features:
+
+1. **Playable board** — a graphical chessboard where a human can play against the engine.
+2. **Learning neural network** — a network that improves from (a) games played against it and (b) training datasets (PGN files) the user supplies.
+3. **Human vs. human mode** — two people play each other on the same board, and the engine learns from their games.
+4. **Analysis mode** — after any game, the engine reviews every move and labels it (Best, Good, Inaccuracy, Mistake, Blunder, etc.), similar to chess.com's Game Review.
+
+### Non-goals (for now)
+- Online/network multiplayer
+- Opening books, endgame tablebases
+- Beating strong engines — correctness and a working learning loop come first
+
+---
+
+## 2. Tech Stack
+
+| Purpose | Library | Notes |
+|---|---|---|
+| Rules, move generation, PGN/FEN | `python-chess` | Do **not** write custom move generation; rely on this for legality, check/mate, draws. |
+| GUI | `pygame` | Board, pieces, drag-and-drop or click-to-move, side panel. |
+| Neural network | `torch` (PyTorch) | Must run on CPU; use CUDA (PC) or MPS (Mac) automatically if available. |
+| Numerics | `numpy` | Board encoding. |
+| Optional reference engine | Stockfish binary | Optional backend for analysis mode only (see §7). |
+| Testing | `pytest` | |
+
+Python 3.10+. Pin versions in `requirements.txt`.
+
+### Cross-platform requirement
+The project is developed on **both a MacBook and a Windows PC**, kept in sync with **Git and GitHub**. Therefore:
+- Use `pathlib` for all paths; never hard-code `/` or `\`.
+- Device selection must handle `cuda`, `mps`, and `cpu`.
+- Each machine creates its own virtual environment (`.venv/`) from `requirements.txt`; the venv is never committed.
+- Add a `.gitattributes` with `* text=auto` so line endings don't cause noisy diffs between Mac and Windows.
+- Machine-specific settings (Stockfish path, device override) go in `config.local.yaml`, which is gitignored and overrides `config.yaml`. Commit a `config.local.example.yaml` showing the available keys.
+
+### Git and GitHub
+- Commit after each working step with a short, descriptive message; don't commit code that fails tests.
+- Keep `.gitignore` up to date. At minimum it ignores:
+  ```
+  .venv/
+  __pycache__/
+  *.pyc
+  .pytest_cache/
+  config.local.yaml
+  data/datasets/
+  data/cache/
+  models/*.pt
+  .DS_Store
+  ```
+- **Never commit large files** (PGN datasets, processed caches, model checkpoints). GitHub rejects files over 100 MB and bloats the repo history even for smaller ones. If checkpoints need to move between machines, use Git LFS for `best.pt` only, or copy them manually.
+- Played games in `data/played_games/` are small PGNs and may be committed, so both machines can train on them.
+- The README explains setup on a fresh machine: clone, create the venv, install requirements, copy `config.local.example.yaml` to `config.local.yaml`, run `pytest`.
+
+---
+
+## 3. Project Structure
+
+```
+chess_engine/
+├── chess_engine_planning.md   # this file
+├── README.md
+├── requirements.txt
+├── .gitignore
+├── .gitattributes
+├── config.yaml                # shared settings: paths, hyperparameters, GUI settings
+├── config.local.example.yaml  # template for per-machine settings (copy to config.local.yaml)
+├── main.py                    # entry point / CLI
+├── engine/
+│   ├── __init__.py
+│   ├── encoding.py            # board -> tensor, move <-> index
+│   ├── model.py               # neural network definition
+│   ├── search.py              # search using the network (alpha-beta or MCTS)
+│   └── player.py              # Engine class: choose_move(board), evaluate(board)
+├── training/
+│   ├── __init__.py
+│   ├── dataset.py             # PGN loading, PyTorch Dataset
+│   ├── train.py               # training loop
+│   ├── game_store.py          # saves played games for later learning
+│   └── self_play.py           # (later phase) engine vs. engine games
+├── analysis/
+│   ├── __init__.py
+│   ├── analyzer.py            # per-move evaluation and classification
+│   └── report.py              # summary: accuracy %, counts per category
+├── gui/
+│   ├── __init__.py
+│   ├── app.py                 # main loop, mode switching
+│   ├── board_view.py          # drawing board, pieces, highlights
+│   ├── panels.py              # move list, eval bar, buttons
+│   └── assets/                # piece images (free/open-licensed set)
+├── data/
+│   ├── datasets/              # user-supplied PGN files go here
+│   └── played_games/          # games played in the app, saved as PGN
+├── models/                    # checkpoints (latest.pt, best.pt, dated versions)
+└── tests/
+```
+
+---
+
+## 4. Feature 1 — Playable Board
+
+### Requirements
+- 8×8 board rendered with pygame, with piece images.
+- Click-to-move **and** drag-and-drop.
+- Highlight: selected piece, legal destination squares, last move, king in check.
+- Pawn promotion picker (Q/R/B/N).
+- Flip board button; choose to play White or Black.
+- Side panel: move list in SAN, whose turn it is, game result.
+- Buttons: New Game, Undo (vs. engine only), Resign, Offer/claim draw, Flip, Analyze Game.
+- Game-over detection via `python-chess`: checkmate, stalemate, threefold repetition, 50-move rule, insufficient material.
+- Engine moves run in a background thread so the GUI doesn't freeze; show a "thinking…" indicator.
+
+### Modes (selected from a start menu)
+1. Human vs. Engine
+2. Human vs. Human (§6)
+3. Analysis (§7) — load the last game or any PGN
+
+### Acceptance criteria
+- Every legal move can be made; no illegal move can be made.
+- Castling, en passant, and promotion work for both colors.
+- Every finished game is saved as PGN to `data/played_games/` with headers (date, mode, players, result).
+
+---
+
+## 5. Feature 2 — Neural Network
+
+### 5.1 Board encoding (`encoding.py`)
+- Input: tensor of shape `(planes, 8, 8)`.
+  - 12 planes: one per piece type per color.
+  - Extra planes: side to move, castling rights (4), en passant square, halfmove clock (normalized).
+- Always encode from the perspective of the side to move (flip the board for Black) so the network learns one perspective.
+- Move encoding: map every move to an index. Simple option: `from_square * 64 + to_square` (4096 outputs) plus handling for underpromotions. Document whichever scheme is chosen.
+
+### 5.2 Model (`model.py`)
+Two-headed network:
+- **Body:** small residual CNN (start with ~6 residual blocks, 64 channels — keep it small enough to train on a laptop).
+- **Policy head:** probability over moves (illegal moves masked out before softmax).
+- **Value head:** single number in `[-1, 1]` (tanh) = expected outcome for side to move.
+
+Model size and hyperparameters live in `config.yaml`.
+
+### 5.3 Search (`search.py`)
+- Start with **alpha-beta (negamax) search** to a small fixed depth, using the value head as the leaf evaluation and the policy head for move ordering.
+- Later phase (optional): replace or add **MCTS** (AlphaZero-style PUCT) using both heads.
+- Configurable thinking time / depth so difficulty can be adjusted.
+- Until a model is trained, fall back to a simple material-count evaluation so the engine is playable from day one.
+
+### 5.4 Learning from datasets (`dataset.py`, `train.py`)
+- User drops PGN files into `data/datasets/`.
+- Parse each game into training positions with:
+  - **Policy target:** the move actually played.
+  - **Value target:** final game result from that position's side-to-move perspective (+1 / 0 / −1).
+- Options: filter by minimum player rating (if PGN has Elo headers), skip the first N opening moves, cap number of games.
+- Large files must be streamed, not loaded fully into memory. Cache processed positions to `data/cache/` (e.g., `.npz` shards) so re-training doesn't re-parse PGNs.
+- Loss = cross-entropy (policy) + MSE (value). Adam optimizer. Log loss per epoch.
+- Save checkpoints to `models/` with a timestamp; keep `latest.pt`.
+
+### 5.5 Learning from games played in the app (`game_store.py`)
+- Every completed game (vs. engine or human vs. human) is saved to `data/played_games/`.
+- A "Train on my games" command fine-tunes the current model on these saved games, using the same pipeline as §5.4.
+- Track which games have already been trained on (e.g., a small JSON index) so they're not double-counted.
+- Use a lower learning rate for fine-tuning and optionally mix in dataset positions to avoid the model forgetting what it learned (catastrophic forgetting).
+- Note: learning from a handful of games will barely change a network. That's expected; the pipeline just needs to work correctly.
+
+### 5.6 Evaluating progress
+- `python main.py evaluate --a models/new.pt --b models/best.pt --games 20` plays the two models against each other and reports win/draw/loss.
+- Promote a new model to `best.pt` only if it scores above a configurable threshold (e.g., 55%).
+
+---
+
+## 6. Feature 3 — Human vs. Human with Learning
+
+- Same board, both sides controlled by clicks; board optionally auto-flips each turn.
+- Player names entered at start (saved to PGN headers).
+- Engine does **not** play moves in this mode, but can optionally show a live eval bar (toggle, off by default so it doesn't help either player).
+- On game end, the game is saved and queued for training (§5.5).
+- Option to train immediately after the game, or batch later via CLI.
+
+---
+
+## 7. Feature 4 — Analysis Mode
+
+### 7.1 Behaviour
+- Load the just-finished game or any PGN.
+- For each move, compute the position's evaluation **before** and **after** the move, plus the engine's best move.
+- Classify the move by how much winning chance the player lost.
+- Display: navigate moves with arrow keys/buttons, eval bar, eval graph across the game, label + icon on each move, an arrow showing the engine's best move when the played move wasn't best.
+- Summary at the end: accuracy % per player and count of each category.
+
+### 7.2 Evaluation backend — configurable
+The project's own network will be weak for a long time, so analysis based only on it will give unreliable labels. Support two backends selected in `config.yaml`:
+- `own` — uses this project's network + search.
+- `stockfish` — uses a local Stockfish binary via `chess.engine` (this is what sites like chess.com use for review). Default to this if a Stockfish path is configured; fall back to `own` otherwise.
+
+### 7.3 Classification
+Convert evals to win probability rather than using raw centipawns, so a 200 cp drop in an equal position is treated as worse than a 200 cp drop when already up 10 pawns. Use a logistic conversion, e.g.
+
+$$
+W(\text{cp}) = \frac{1}{1 + e^{-0.00368 \cdot \text{cp}}}
+$$
+
+and define the loss for a move as
+
+$$
+\Delta W = W(\text{best move}) - W(\text{played move})
+$$
+
+from the mover's perspective. Starting thresholds (tune later, keep in `config.yaml`):
+
+| Label | Condition |
+|---|---|
+| Best | played move = engine's best move |
+| Excellent | ΔW < 0.02 |
+| Good | 0.02 ≤ ΔW < 0.05 |
+| Inaccuracy | 0.05 ≤ ΔW < 0.10 |
+| Mistake | 0.10 ≤ ΔW < 0.20 |
+| Blunder | ΔW ≥ 0.20 |
+| Book (optional, later) | move matches a known opening line |
+
+Mate scores must be handled explicitly (missing a forced mate, walking into mate). Optional later categories: Brilliant, Great, Miss.
+
+**Accuracy %:** average a per-move score derived from ΔW (e.g., 100 for ΔW = 0, decaying toward 0 as ΔW grows); document the exact formula in code.
+
+### 7.4 Performance
+- Analysis runs in a background thread with a progress bar.
+- Cache results so reopening the same game is instant.
+
+---
+
+## 8. CLI Commands (`main.py`)
+
+```
+python main.py play                       # launch GUI (start menu)
+python main.py train --data data/datasets # train from PGN datasets
+python main.py train --played             # fine-tune on games played in the app
+python main.py analyze path/to/game.pgn   # print analysis report in terminal
+python main.py evaluate --a X --b Y       # model vs. model match
+```
+
+---
+
+## 9. Roadmap (build in this order)
+
+**Phase 1 — Board & rules**
+GUI board, both human modes working (human vs. human + human vs. a random/material-eval engine), PGN saving. Tests for special moves.
+
+**Phase 2 — Encoding & model**
+`encoding.py` with round-trip tests (move → index → move), `model.py` with a forward-pass test on a random board, device selection.
+
+**Phase 3 — Training from datasets**
+PGN streaming, caching, training loop, checkpoints. Verify loss decreases on a small sample PGN.
+
+**Phase 4 — Engine uses the network**
+Alpha-beta search with the value head and policy ordering. Plug into the GUI. Difficulty setting.
+
+**Phase 5 — Learning from played games**
+Game store, training index, fine-tune command, model-vs-model evaluation and promotion.
+
+**Phase 6 — Analysis mode**
+Stockfish + own backends, classification, review UI, eval graph, summary report.
+
+**Phase 7 — Optional improvements**
+MCTS, self-play training loop, opening book labels, Brilliant/Great/Miss categories, sounds, themes.
+
+---
+
+## 10. Testing
+
+- `tests/test_rules.py` — castling, en passant, promotion, all game-over conditions.
+- `tests/test_encoding.py` — encoding shape, perspective flip, move-index round trip for every legal move in several positions.
+- `tests/test_model.py` — forward pass shapes, illegal-move masking.
+- `tests/test_training.py` — one training step on a tiny PGN runs and loss is finite.
+- `tests/test_analysis.py` — known positions: a blunder is labeled Blunder, the best move is labeled Best, mate handling.
+
+---
+
+## 11. Coding Conventions
+
+- Type hints on all functions; short docstrings.
+- Keep GUI code separate from engine/training logic (engine must be usable without pygame).
+- All tunable numbers live in `config.yaml`, not scattered in code.
+- Use `logging`, not bare `print`, in engine/training code.
+
+---
+
+## 12. Open Questions
+
+- Default model size vs. training speed on the available hardware — revisit after Phase 3.
+- Whether to use alpha-beta only or move to MCTS (Phase 7).
+- Which PGN datasets to start with (e.g., downloads from the Lichess open database).
+
+---
+
+## Decisions Log
+
+_Claude Code: record significant implementation decisions here with a one-line reason._
+
+- 

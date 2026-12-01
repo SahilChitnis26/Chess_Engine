@@ -1,0 +1,93 @@
+# Shared settings. Machine-specific overrides go in config.local.yaml (gitignored).
+# All paths are relative to the project root.
+
+paths:
+  datasets: data/datasets
+  played_games: data/played_games
+  cache: data/cache
+  analysis_cache: data/cache/analysis
+  trained_index: data/cache/trained_index.json
+  models: models
+  assets: gui/assets
+
+# auto | cpu | cuda | mps   (auto picks cuda, then mps, then cpu)
+device: auto
+
+model:
+  channels: 64
+  res_blocks: 6
+  policy_channels: 4      # 1x1-conv filters in the policy head
+  value_hidden: 128       # hidden units in the value head
+
+engine:
+  # auto = models/best.pt, else models/latest.pt, else material evaluation.
+  # Can also be a path to a checkpoint, or "material" to force the fallback.
+  model: auto
+  draw_accept_below_cp: -50   # engine accepts a draw offer when its eval (cp, its own view) is below this
+
+search:
+  default_difficulty: medium
+  difficulties:              # depth = max alpha-beta depth, time_limit = seconds per move
+    easy:   {depth: 1, time_limit: 2.0}
+    medium: {depth: 2, time_limit: 5.0}
+    hard:   {depth: 3, time_limit: 15.0}
+  material_quiescence_depth: 4   # capture-only extension when using the material evaluator
+  network_quiescence_depth: 0    # same, when using the neural network (expensive)
+  mate_score: 100.0              # mate scores are +/-(mate_score - ply); leaf values are in [-1, 1]
+
+training:
+  batch_size: 256
+  epochs: 2
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  min_elo: 0                # skip games where either player's Elo header is below this (0 = off)
+  skip_opening_moves: 0     # skip the first N plies of each game
+  max_games: null           # cap games read per PGN file (null = all)
+  shard_size: 50000         # positions per cached .npz shard
+  log_every_batches: 100
+  # Fine-tuning on games played in the app
+  finetune_learning_rate: 0.0001
+  finetune_epochs: 3
+  finetune_mix_positions: 20000   # dataset positions mixed in to avoid catastrophic forgetting (0 = off)
+
+evaluation:
+  games: 20
+  promotion_threshold: 0.55
+  depth: 1
+  time_limit: 2.0
+  max_plies: 300            # adjudicate as draw after this many plies
+  random_opening_plies: 4   # random opening moves so match games differ (each opening played with both colors)
+
+analysis:
+  backend: auto             # auto | stockfish | own   (auto = stockfish if stockfish_path exists, else own)
+  stockfish_path: null      # set per machine in config.local.yaml
+  stockfish_depth: 16
+  own_depth: 2
+  win_prob_k: 0.00368       # W(cp) = 1 / (1 + exp(-k * cp))
+  thresholds:               # upper bounds on delta-W for each label
+    excellent: 0.02
+    good: 0.05
+    inaccuracy: 0.10
+    mistake: 0.20
+
+gui:
+  square_size: 80
+  margin: 30
+  panel_width: 340
+  fps: 60
+  colors:
+    background: [40, 40, 46]
+    light_square: [240, 217, 181]
+    dark_square: [181, 136, 99]
+    selected: [246, 246, 105, 150]
+    last_move: [205, 210, 106, 120]
+    legal_dot: [20, 20, 20, 70]
+    check: [235, 64, 52, 170]
+    arrow: [60, 160, 255, 190]
+    text: [230, 230, 230]
+    panel: [55, 55, 62]
+    button: [80, 80, 92]
+    button_hover: [105, 105, 120]
+    button_disabled: [60, 60, 66]
+  hvh_auto_flip: false
+  hvh_show_eval: false
