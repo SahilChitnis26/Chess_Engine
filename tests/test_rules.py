@@ -207,3 +207,9 @@ def test_san_moves(cfg, tmp_path):
     s = hvh(cfg, tmp_path)
     play(s, "e2e4", "e7e5", "g1f3")
     assert s.san_moves() == ["e4", "e5", "Nf3"]
+
+
+def test_san_moves_from_custom_start(cfg, tmp_path):
+    s = hvh(cfg, tmp_path, "8/P6k/8/8/8/8/8/K7 w - - 0 1")
+    play(s, "a7a8q")
+    assert s.san_moves() == ["a8=Q"]

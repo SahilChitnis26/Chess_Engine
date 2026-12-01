@@ -95,3 +95,21 @@ def test_index_out_of_range():
         index_to_move(POLICY_SIZE, chess.Board())
     with pytest.raises(ValueError):
         index_to_move(-1, chess.Board())
+
+
+def test_off_board_underpromotion_indices_raise():
+    board = chess.Board("n1n5/PPPk4/8/8/8/8/4Kppp/5N1N w - - 0 1")
+    for idx in (4096, 4097, 4098, 4165, 4166, 4167):  # a-file capture-left / h-file capture-right
+        with pytest.raises(ValueError):
+            index_to_move(idx, board)
+
+
+def test_every_index_decodes_or_raises_valueerror():
+    for board in (chess.Board(), chess.Board("n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1")):
+        for idx in range(POLICY_SIZE):
+            try:
+                move = index_to_move(idx, board)
+            except ValueError:
+                continue
+            _ = move in board.legal_moves  # must not raise IndexError
+            move.uci()

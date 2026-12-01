@@ -100,3 +100,17 @@ def test_scoring_conversions():
     assert engine_score_win_prob(chess.engine.MateGiven) == 1.0
     assert search_score_to_engine_score(-98.0, 100.0) == chess.engine.Mate(-1)
     assert search_score_to_engine_score(-100.0, 100.0) == chess.engine.Mate(-0)
+
+
+def test_quiescence_does_not_stand_pat_in_check():
+    # White is in check from an undefended rook; the evasion Kxe2 wins it back. Standing pat
+    # would return the (much worse) static eval instead of searching the evasion.
+    b = chess.Board("4k2q/8/8/8/8/8/4r3/4K3 w - - 0 1")
+    assert b.is_check()
+    s = Searcher(MaterialEvaluator(quiescence_depth=4))
+    static = MaterialEvaluator().evaluate_batch([b])[0][0]
+    q = s._quiesce(b.copy(), -float("inf"), float("inf"), 4, 0)
+    assert value_to_cp(q) > value_to_cp(static) + 300  # rook won back
+    mated = chess.Board("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+    mated.push_san("Ra8#")
+    assert s._quiesce(mated, -float("inf"), float("inf"), 4, 0) == -100.0

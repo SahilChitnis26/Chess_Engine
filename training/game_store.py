@@ -64,7 +64,7 @@ def list_played_games(directory: Path | None = None, cfg: dict[str, Any] | None 
     directory = directory or get_path(cfg, "played_games")
     if not directory.is_dir():
         return []
-    return sorted(directory.glob("*.pgn"))
+    return sorted(directory.glob("*.pgn"), key=lambda p: (p.stat().st_mtime_ns, p.name))
 
 
 def load_game(path: Path) -> chess.pgn.Game | None:

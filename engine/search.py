@@ -143,17 +143,26 @@ class Searcher:
     def _quiesce(self, board: chess.Board, alpha: float, beta: float, qdepth: int, ply: int,
                  stand_pat: float | None = None) -> float:
         self.nodes += 1
-        if stand_pat is None:
-            stand_pat = self.evaluator.evaluate_batch([board])[0][0]
-        if qdepth <= 0 or stand_pat >= beta:
-            return stand_pat
-        alpha = max(alpha, stand_pat)
-        captures = [m for m in board.legal_moves if board.is_capture(m) or m.promotion == chess.QUEEN]
-        for move in self._order(board, captures, None):
+        if self.nodes % 256 == 0:
+            self._check_abort()
+        in_check = board.is_check()
+        if qdepth > 0 and in_check:
+            # No standing pat in check: every evasion is searched; no evasions = mated.
+            moves = list(board.legal_moves)
+            if not moves:
+                return -(self.mate_score - ply)
+        else:
+            if stand_pat is None:
+                stand_pat = self.evaluator.evaluate_batch([board])[0][0]
+            if qdepth <= 0 or stand_pat >= beta:
+                return stand_pat
+            alpha = max(alpha, stand_pat)
+            moves = [m for m in board.legal_moves if board.is_capture(m) or m.promotion == chess.QUEEN]
+        for move in self._order(board, moves, None):
             board.push(move)
             try:
-                if board.is_checkmate():
-                    score = self.mate_score - ply - 1
+                if not any(board.generate_legal_moves()):
+                    score = (self.mate_score - ply - 1) if board.is_check() else 0.0  # mate / stalemate
                 else:
                     score = -self._quiesce(board, -beta, -alpha, qdepth - 1, ply + 1)
             finally:

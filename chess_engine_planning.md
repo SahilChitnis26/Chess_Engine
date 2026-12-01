@@ -302,4 +302,16 @@ MCTS, self-play training loop, opening book labels, Brilliant/Great/Miss categor
 
 _Claude Code: record significant implementation decisions here with a one-line reason._
 
-- 
+- **Piece images:** Cburnett set from Wikimedia Commons (CC BY-SA 3.0 / GFDL / GPL), 250px PNGs in `gui/assets/` named `wP.png`…`bK.png` — standard open-licensed set; Wikimedia only serves fixed thumbnail widths.
+- **Extra modules:** `engine/config.py` (config loading + local override), `engine/scoring.py` (cp ↔ win-prob ↔ value ↔ mate conversions), `gui/session.py` (pygame-free game logic so it can be unit-tested). Keeps GUI separate from logic.
+- **Game end:** auto-ends on mate, stalemate, insufficient material, 75-move, fivefold, and when threefold repetition / 50-move rule *has actually occurred*; "Claim draw" covers claims one move ahead (python-chess's `claim_draw=True` would end games a move early).
+- **Draw offers:** vs. engine, the engine accepts when its depth-1 eval is below `engine.draw_accept_below_cp`; in hot-seat mode the other player clicks Accept/Decline.
+- **Value/cp scale:** network value v ∈ [-1,1] maps to win probability W = (v+1)/2, and to centipawns via the same logistic as analysis (k = 0.00368), so material, network and Stockfish scores are comparable.
+- **Search:** iterative-deepening negamax alpha-beta; mates scored ±(mate_score − ply); depth-1 iteration always completes, deeper ones stop at the time limit; capture-only quiescence (no stand-pat in check) for the material evaluator; depth-1 children evaluated in one batch for the network.
+- **Move encoding:** `from*64+to` (4096) for normal moves and queen promotions + 72 underpromotion slots (from-file × direction × N/B/R) = 4168 outputs, all in the side-to-move frame (Black mirrored with `square ^ 56`). 19 input planes (see `engine/encoding.py`).
+- **Checkpoints:** store weights + architecture hparams + meta (`torch.load(weights_only=True)`), written atomically; optimizer state is not saved, so resuming restarts Adam.
+- **Dataset cache:** binary planes bit-packed (145 bytes/position, ~17× smaller than float16, exact round trip) in `.npz` shards; cache key = path + size + mtime_ns + filter options + `ENCODING_VERSION`; `manifest.json` written last marks a complete cache.
+- **Dataset loading:** IterableDataset yielding whole batches; shuffles shard order each epoch and positions within a shard; `num_workers: 0` default for Mac/Windows simplicity.
+- **PGN filtering:** skip `*`/unknown results, non-standard variants, Chess960, games with parse errors or no moves; keep games with missing Elo when `min_elo` is set; only plain `.pgn` files.
+- **Loss:** unmasked cross-entropy over all 4168 logits (target is always legal; masking happens at inference) + MSE value loss.
+- **Training resume:** `train --data` continues from `models/latest.pt` unless `--fresh`; it never touches `best.pt` (promotion is done by `evaluate`).

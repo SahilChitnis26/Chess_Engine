@@ -71,6 +71,7 @@ def index_to_move(index: int, board: chess.Board) -> chess.Move:
     """Inverse of :func:`move_to_index` for the side to move in ``board``.
 
     The result is not guaranteed to be legal; check ``move in board.legal_moves``.
+    Raises ValueError for indices that cannot be a move (out of range or off the board).
     """
     if not 0 <= index < POLICY_SIZE:
         raise ValueError(f"policy index out of range: {index}")
@@ -80,8 +81,11 @@ def index_to_move(index: int, board: chess.Board) -> chess.Move:
         piece = _UNDERPROMOS[rest % 3]
         rest //= 3
         direction, from_file = rest % 3, rest // 3
+        to_file = from_file + direction - 1
+        if not 0 <= to_file <= 7:
+            raise ValueError(f"policy index {index} points off the board")
         f = chess.square(from_file, 6)
-        t = chess.square(from_file + direction - 1, 7)
+        t = chess.square(to_file, 7)
         return chess.Move(_orient(f, turn), _orient(t, turn), promotion=piece)
     f, t = divmod(index, 64)
     from_sq, to_sq = _orient(f, turn), _orient(t, turn)

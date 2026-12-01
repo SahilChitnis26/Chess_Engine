@@ -98,6 +98,8 @@ class App:
         self.drag_pos: tuple[int, int] | None = None
         self.pending_promotion: tuple[chess.Square, chess.Square] | None = None
         self.game_buttons: list[Button] = []
+        self.engine_failed = False
+        self._claim_cache: tuple[Any, bool] = (None, False)
         self.move_list = MoveList((self.panel_x, self.margin + 110, int(g["panel_width"]), 300))
         self._build_menu()
 
@@ -204,6 +206,7 @@ class App:
         self.eval_white_prob = None
         self.eval_for_fen = None
         self.message = ""
+        self.engine_failed = False
         self.screen_name = "game"
         self._build_game_buttons()
 
@@ -231,7 +234,7 @@ class App:
         resign_color = lambda: (next(iter(s.human_colors)) if hve else s.board.turn)  # noqa: E731
 
         def draw_action() -> None:
-            if s.can_claim_draw():
+            if self._claimable():
                 s.claim_draw()
             elif hve:
                 self.engine_draw_offer()
@@ -245,8 +248,9 @@ class App:
             Button((x + w + 10, y + 42, w, 34), "Resign", lambda: s.resign(resign_color()),
                    enabled=lambda: not s.is_over),
             Button((x, y + 84, w, 34),
-                   lambda: "Claim draw" if s.can_claim_draw() else "Offer draw", draw_action,
-                   enabled=lambda: not s.is_over and s.draw_offer_by is None),
+                   lambda: "Claim draw" if self._claimable() else "Offer draw", draw_action,
+                   enabled=lambda: not s.is_over and (self._claimable() or (
+                       s.draw_offer_by is None and self.engine_task is None))),
             Button((x + w + 10, y + 84, w, 34), "Flip board", self.flip),
             Button((x, y + 126, w, 34), "Analyze Game", self.analyze_current,
                    enabled=lambda: len(s.board.move_stack) > 0),
@@ -262,6 +266,16 @@ class App:
                 Button((x + w + 10, self.margin + 80, w, 26), "Decline", s.decline_draw,
                        visible=lambda: s.draw_offer_by is not None),
             ]
+
+    def _claimable(self) -> bool:
+        """Cached ``can_claim_draw`` (it is expensive and button lambdas run every frame)."""
+        s = self.session
+        if s is None or s.is_over:
+            return False
+        key = (s.generation, s.board.fen(), len(s.board.move_stack))
+        if self._claim_cache[0] != key:
+            self._claim_cache = (key, s.can_claim_draw())
+        return self._claim_cache[1]
 
     def flip(self) -> None:
         self.view.flipped = not self.view.flipped
@@ -383,16 +397,21 @@ class App:
         s = self.session
         assert s is not None
         # Engine move (vs. engine mode)
-        if s.mode == MODE_HVE and self.engine is not None and not s.is_over:
+        if s.is_over and self.engine_task is not None:  # resign/draw while the engine was thinking
+            self.engine_task.cancel()
+            self.engine_task = None
+        if s.mode == MODE_HVE and self.engine is not None and not s.is_over and not self.engine_failed:
             if self.engine_task is None and not s.is_human_turn():
                 board, eng = s.board.copy(), self.engine
                 self.engine_task = BackgroundTask(lambda stop: eng.choose_move(board, stop), tag=s.generation)
             elif self.engine_task is not None and self.engine_task.done:
                 task, self.engine_task = self.engine_task, None
                 if task.error is not None:
+                    self.engine_failed = True  # don't retry every frame; New Game resets this
                     self.message = f"Engine error: {task.error}"
                 elif task.tag == s.generation and task.result is not None:
-                    s.push(task.result)
+                    if s.push(task.result):
+                        self._after_move()
         # Live eval bar (human vs human, toggle)
         if s.mode == MODE_HVH and self.show_eval and not s.is_over:
             fen = s.board.fen()
@@ -405,7 +424,7 @@ class App:
                     self.eval_task = BackgroundTask(lambda stop: eng.evaluate(board), tag=fen)
             elif self.eval_task is not None and self.eval_task.done:
                 task, self.eval_task = self.eval_task, None
-                if task.error is None and task.result is not None:
+                if task.error is None and task.result is not None and task.tag == s.board.fen():
                     white = task.result.white()
                     self.eval_white_prob = engine_score_win_prob(white)
                     self.eval_label = _score_label(white)
@@ -471,7 +490,9 @@ class App:
 def _score_label(score: chess.engine.Score) -> str:
     mate = score.mate()
     if mate is not None:
-        return f"M{abs(mate)}"
+        if mate == 0:
+            return "#"
+        return f"#{'+' if mate > 0 else '-'}{abs(mate)}"
     cp = score.score() or 0
     return f"{cp / 100:+.1f}"
 

@@ -109,3 +109,51 @@ def test_resign_saves_game(app, cfg):
     app.session.resign(chess.BLACK)
     app.step([])
     assert app.session.saved_path is not None and app.session.saved_path.exists()
+
+
+def _wait_thinking(app, timeout=5.0):
+    deadline = time.time() + timeout
+    while app.engine_task is None and time.time() < deadline:
+        app.step([])
+
+
+def test_resign_while_engine_thinking_clears_task(app, monkeypatch):
+    app.menu_color = "White"
+    app.start_hve()
+    def slow(board, stop=None):
+        stop.wait(5)
+        return None
+    monkeypatch.setattr(app.engine, "choose_move", slow)
+    click(app, center(app, chess.E2))
+    click(app, center(app, chess.E4))
+    _wait_thinking(app)
+    assert app.engine_task is not None
+    draw_btn = next(b for b in app.game_buttons if b.label in ("Offer draw", "Claim draw"))
+    assert not draw_btn.enabled  # can't offer a draw (blocking eval) while the engine thinks
+    app.session.resign(chess.WHITE)
+    app.step([])
+    assert app.engine_task is None
+
+
+def test_engine_error_is_not_retried_every_frame(app, monkeypatch):
+    app.menu_color = "White"
+    app.start_hve()
+    calls = []
+    def boom(board, stop=None):
+        calls.append(1)
+        raise RuntimeError("boom")
+    monkeypatch.setattr(app.engine, "choose_move", boom)
+    click(app, center(app, chess.E2))
+    click(app, center(app, chess.E4))
+    for _ in range(30):
+        app.step([])
+        time.sleep(0.01)
+    assert len(calls) == 1 and app.engine_failed and "boom" in app.message
+
+
+def test_score_labels():
+    import chess.engine
+    from gui.app import _score_label
+    assert _score_label(chess.engine.Mate(3)) == "#+3"
+    assert _score_label(chess.engine.Mate(-2)) == "#-2"
+    assert _score_label(chess.engine.Cp(-150)) == "-1.5"

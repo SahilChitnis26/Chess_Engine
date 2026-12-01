@@ -67,7 +67,7 @@ class GameSession:
 
     def san_moves(self) -> list[str]:
         """Move list in SAN."""
-        replay = chess.Board()
+        replay = self.board.root()
         out = []
         for move in self.board.move_stack:
             out.append(replay.san(move))
