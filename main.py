@@ -69,7 +69,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     try:
         report = evaluate_models(cfg, cli_path(args.a, default_a), cli_path(args.b, default_b), games=args.games,
                                  promote=not args.no_promote, seed=args.seed, depth=args.depth,
-                                 time_limit=args.time_limit)
+                                 time_limit=args.time_limit, algorithm_a=args.algorithm_a,
+                                 algorithm_b=args.algorithm_b, playouts=args.playouts, depth_b=args.depth_b)
     except (ValueError, OSError, RuntimeError) as exc:
         log.error("%s", exc)
         return 1
@@ -154,6 +155,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--time-limit", type=float, default=None, help="seconds per move")
     p.add_argument("--seed", type=int, default=0, help="seed for the random openings")
     p.add_argument("--no-promote", action="store_true", help="report only; never touch best.pt")
+    p.add_argument("--algorithm-a", choices=["auto", "alphabeta", "mcts"], default=None,
+                   help="search for A (auto: MCTS for a network, alpha-beta for material)")
+    p.add_argument("--algorithm-b", choices=["auto", "alphabeta", "mcts"], default=None, help="search for B")
+    p.add_argument("--playouts", type=_positive_int, default=None, help="MCTS playouts per move")
+    p.add_argument("--depth-b", type=_positive_int, default=None, help="alpha-beta depth for B (default --depth)")
     p.set_defaults(func=cmd_evaluate)
 
     p = sub.add_parser("analyze", help="label every move of a game (Best ... Blunder) and print a report")

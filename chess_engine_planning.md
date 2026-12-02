@@ -304,7 +304,7 @@ _Claude Code: keep this section current. It records what is in progress and the 
 
 ### Status
 - Phases 1–6 are complete and pushed to the private GitHub repo `SahilChitnis26/Chess_Engine`. Later commits (the `auto` model change and these doc updates) are local on `main` until the user asks to push. `PROGRESS.md` has the full summary.
-- **In progress: Phase 7 — MCTS (the "Leela way"), chosen by the user.** Code is written but **not yet committed**.
+- **Phase 7 — MCTS (the "Leela way"), chosen by the user: done and committed** (reviewed by bug-reviewer, gui-checker and analysis-checker; all fixes in). Next: a stronger value head and self-play.
 
 ### First training run and why we're switching to MCTS
 - Dataset: Lichess Elite Database, Nov 2025 (`data/datasets/lichess_elite_2025-11.pgn`, 280k games, players 2500+ vs 2300+, approved download from database.nikonoel.fr). First run capped at 50k games / 2 epochs via `config.local.yaml` (gitignored) → `models/latest.pt`. Policy loss 8.3 → 2.21, value loss 0.67 → 0.64.
@@ -316,28 +316,28 @@ _Claude Code: keep this section current. It records what is in progress and the 
 ### Done today (committed)
 - `engine.model: auto` now uses **only a promoted `models/best.pt`, else the material engine**; an unpromoted `latest.pt` is no longer used automatically (`engine.model: latest` selects it explicitly). The GUI therefore plays the material engine until a trained model wins its `evaluate` match.
 
-### MCTS implementation (uncommitted, plan from the Plan subagent)
+### MCTS implementation (committed, plan from the Plan subagent)
 - `engine/mcts.py`: PUCT search (c_puct 1.5, FPU reduction 0.3), edge statistics stored in the parent from the chooser's view, twofold repetition inside the tree = draw (never at the root), root mate-in-1 shortcut, single-legal-move shortcut, most-visits move choice (ties → Q, then prior), Dirichlet noise and temperature for self-play only, smart pruning, batched leaf evaluation with virtual loss (batch 8; batch 1 = exact sequential MCTS), no tree reuse in v1. Measured ~1,580 playouts/s on MPS at batch 8 (≈270/s at batch 1); with `latest.pt` it now plays 1.e4 (visits e4 197, d4 44).
 - `SearchResult` gained `visits` and `algorithm`.
 - Config: `search.algorithm: auto` (MCTS when a network is loaded, alpha-beta for material) | alphabeta | mcts; `search.mcts` block; difficulty playouts easy 50 / medium 400 / hard 2000 (time-capped); `evaluation.playouts: 200`; `analysis.own_algorithm: auto`, `analysis.own_playouts: 400`.
 - `Engine(..., algorithm=, playouts=)` routes `search`/`evaluate` to MCTS or alpha-beta; name shows "MCTS N".
 - `evaluate`: new flags `--algorithm-a/--algorithm-b/--playouts/--depth-b`; summary reports score ± standard error and average ms/move per side; promotion metadata records the algorithm.
 - Own analysis backend: with MCTS it searches every position with fixed playouts (deterministic, cacheable) and reuses the after-move search as the next ply's before-move search; `cache_id` includes the MCTS parameters (alpha-beta caches unaffected).
-- Tests: `tests/test_mcts.py` (23 tests, fake evaluator with material values): 22 pass. Full suite passed (206) before the MCTS tests were added.
+- Tests: `tests/test_mcts.py` (42 tests, fake evaluator with material values), all passing; full suite 248 passed, 1 skipped. The mirror test first failed from tie-breaking (python-chess orders moves differently in a colour-mirrored position); fixed with side-relative move order, after confirming that with a canonical order both searches match exactly.
+- **Strength (20 games each, `latest.pt`, 200 playouts):** vs material depth 1 **+15 =1 −4 (77.5% ± 9.2%)**; vs material depth 2 **+3 =3 −14 (22.5% ± 8.5%)** — up from 0–20 under alpha-beta. ~110 ms/move.
 
 ### Open issues / next steps
-1. **Failing test `test_mirrored_positions_mirror_choice`:** the best move mirrors correctly, but Q/visit counts differ between a position and its colour-mirror (+0.22 vs −0.02 for the same move). Suspected cause: tie-breaking from python-chess's different move ordering in the mirrored position (uniform priors → equal PUCT scores → first index wins). A sign bug is considered unlikely (mate-in-1 and hanging-queen tests pass for Black), but confirm before relaxing the test.
-2. Then: full suite, `bug-reviewer` and `gui-checker` reviews, Decisions Log entries for MCTS, commit.
-3. Experiment: `python main.py evaluate --algorithm-a mcts --playouts 200 --no-promote` (latest.pt vs material), then 800 playouts and material depth 2; promotion needs > 55% over ≥ 40 games. Planner's expectation: a clear improvement over 0–20 (roughly 15–45%), but 55% is unlikely until the value head improves.
-4. Later (Leela's other half): self-play training — MCTS games with noise/temperature, policy targets from visit counts (sparse top-K soft targets in the dataset format, soft cross-entropy in `train.py`), value targets from results, written to `data/selfplay/`.
-5. Optional `engine-strength` subagent (read-only; runs `--no-promote` matches and reports W/D/L, standard error, ms/move, playouts/s).
-6. Still pending from earlier: the Stockfish search time cap (a first attempt still hung on a silent fake engine and was discarded — see `PROGRESS.md`); no real Stockfish or Windows run yet.
-7. Improve the value head (it limits both alpha-beta and MCTS): train on all 280k games and more epochs, then re-run `evaluate`. Only a model that wins its match (> 55%) becomes `best.pt` and replaces the material engine in the GUI.
-8. MCTS in the GUI and analysis: check with `gui-checker` that MCTS thinking stays off the main thread and that easy/medium/hard playouts feel right; check with `analysis-checker` that the MCTS backend's labels are sensible and its cache id is stable.
-9. Docs: once MCTS is committed, add its Decisions Log entries, update the README (`search.algorithm`, the new `evaluate` flags) and `PROGRESS.md`.
-10. Remaining Phase 7 extras from the roadmap: opening-book ("Book") labels, Brilliant/Great/Miss labels, sounds and themes, tree reuse between moves in MCTS.
-11. Minor cleanups: `best_prev_*.pt` backups are never pruned; stale `skipped` entries stay in the trained-games index after a game file is edited.
-12. Repo housekeeping: games in `data/played_games/` are not gitignored, and three recent games are untracked. Decide whether played games belong in git (they are personal data and grow over time) before the next push.
+1. **Promotion baseline (needs the user's decision):** `evaluate` compares against material at `evaluation.depth: 1`, where the MCTS net already scores 77.5%, but the GUI's medium material engine is depth 2, where it scores 22.5%. Promoting now would make the medium engine weaker. Options: raise `evaluation.depth` to 2 (and use ≥ 40 games), or promote and accept it.
+2. **Improve the value head** (it limits both searches): train on all 280k games and more epochs, then re-run `evaluate` against material depth 2. Only a model that wins its match becomes `best.pt` and replaces the material engine in the GUI.
+3. **Self-play training** (Leela's other half): MCTS games with noise/temperature, policy targets from visit counts (sparse top-K soft targets in the dataset format, soft cross-entropy in `train.py`), value targets from results, written to `data/selfplay/`.
+4. **MCTS-solver:** MCTS only reports a forced mate when it's mate in one (deeper mates come back as Q ≈ ±1, so analysis's mate labels only fire for mate in one; alpha-beta at depth 2 has a similar horizon). Track proven win/loss/draw values in the tree and report `mate_score − ply`.
+5. Stockfish search time cap (a first attempt still hung on a silent fake engine and was discarded — see `PROGRESS.md`); no real Stockfish or Windows run yet.
+6. Optional `engine-strength` subagent (read-only; runs `--no-promote` matches and reports W/D/L, standard error, ms/move, playouts/s) — matches now recur.
+7. Analysis treats moving into a twofold repetition as a draw (both searches), so repeating once while winning can be labelled a Blunder. Consider threefold against the game history at the analysis root.
+8. GUI polish: show "MCTS N" in the side panel's engine label; the analysis title truncates the playout count; cancel the draw-offer check when the human moves.
+9. Remaining Phase 7 extras from the roadmap: opening-book ("Book") labels, Brilliant/Great/Miss labels, sounds and themes, tree reuse between moves in MCTS.
+10. Minor cleanups: `best_prev_*.pt` backups are never pruned; stale `skipped` entries stay in the trained-games index after a game file is edited.
+11. Repo housekeeping: the three games played on 2026-12-01 in `data/played_games/` are untracked. By design (Tech Stack note above, README) played games are committed so both machines can train on them, so they should be added before the next push if the user agrees.
 
 ## Decisions Log
 
@@ -378,3 +378,8 @@ _Claude Code: record significant implementation decisions here with a one-line r
 - **Accuracy:** Lichess per-move formula 103.1668·e^(−0.04354·100·ΔW) − 3.1669, clamped to 0–100 and rounded to 2 decimals; a player's accuracy is the plain mean over their moves.
 - **Analysis cache:** `data/cache/analysis/<sha256>.json` keyed by start FEN + UCI moves + backend id (own: model path/mtime/size, depth, quiescence, time limit; Stockfish: version + depth); stores raw evals only, so labels are recomputed from current thresholds on load; cancelled/partial runs aren't cached.
 - **Analysis GUI:** separate `gui/analysis_view.py`; the backend is built and run inside a background task (Stockfish start-up and torch stay off the main thread); "Analyze Game" on the game screen reviews the current game without saving it and Back returns to it; leaving cancels the analysis; closing the window waits briefly so Stockfish isn't orphaned.
+- **Phase 7 search — MCTS (user's choice, 2026-12-01):** after the first network lost 0–20 under alpha-beta (good policy, noisy value), an AlphaZero/Leela-style PUCT search was added (`engine/mcts.py`): the policy chooses what to explore and many value evaluations are averaged. `search.algorithm: auto` = MCTS with a network, alpha-beta with the material evaluator (MCTS needs a policy; uniform priors would make it weak).
+- **MCTS details:** c_puct 1.5; FPU = parent mean − 0.3·√(visited prior mass) (0 at a noised root); edge stats stored in the parent from the chooser's view; leaves gathered with virtual loss and evaluated 8 per forward pass (batch 1 = exact sequential MCTS); twofold repetition inside the tree = draw, never at the root; root shortcuts for mate in one (a low-prior mate might never be visited) and a single legal move; smart pruning stops when the runner-up can't catch up; final move = most visits, ties → Q → prior; no tree reuse in v1.
+- **MCTS move order:** moves are sorted by side-relative squares (`ordered_moves`), because equal PUCT scores are broken by index and python-chess's own order differs between a position and its colour-mirror; this makes mirrored positions search identically.
+- **MCTS budgets:** difficulty playouts 50 / 400 / 2000 (still capped by the time limit); `evaluate` uses 200 playouts and reports score ± standard error and ms/move; analysis uses 400 fixed playouts with no time limit, so results are deterministic and cacheable (cache id includes the MCTS parameters).
+- **MCTS review fixes:** a draw offer vs. an MCTS engine is a quick 100-playout look (`DRAW_OFFER_PLAYOUTS`), not a full move search; MCTS analysis scores a claimable draw after a move as 0 (as `Engine.evaluate` does for alpha-beta) and memoises by FEN + moves since the last capture/pawn move (repetition history matters), never memoising a cancelled search; sampling temperature normalises visit counts first (no overflow) and below 1e-3 takes the most-visited move.

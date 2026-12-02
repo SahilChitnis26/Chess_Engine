@@ -91,6 +91,8 @@ class SearchResult:
     nodes: int
     elapsed: float
     root_scores: dict[chess.Move, float] = field(default_factory=dict)
+    visits: dict[chess.Move, int] = field(default_factory=dict)   # MCTS only
+    algorithm: str = "alphabeta"
 
 
 def _mvv_lva(board: chess.Board, move: chess.Move) -> int:

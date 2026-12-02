@@ -132,7 +132,8 @@ class Backend(Protocol):
 
 
 class OwnBackend:
-    """This project's engine (network or material) with a fixed search depth."""
+    """This project's engine. Alpha-beta at a fixed depth (material), or MCTS with a fixed number
+    of playouts (network, ``analysis.own_algorithm: auto``)."""
 
     def __init__(self, cfg: dict[str, Any], depth: int | None = None) -> None:
         from engine.player import Engine
@@ -140,26 +141,53 @@ class OwnBackend:
         a = cfg["analysis"]
         self.depth = int(depth if depth is not None else a["own_depth"])
         tl = a.get("own_time_limit")
+        playouts = int(a.get("own_playouts", 400))
         # time_limit=0 means "no limit" (None would fall back to the difficulty's limit)
-        self.engine = Engine(cfg, depth=self.depth, time_limit=float(tl) if tl else 0.0)
+        self.engine = Engine(cfg, depth=self.depth, time_limit=float(tl) if tl else 0.0,
+                             algorithm=a.get("own_algorithm", "auto"), playouts=playouts)
         self.stop_event: threading.Event | None = None
+        self._memo: dict[tuple, tuple[chess.Move | None, chess.engine.PovScore]] = {}
         path = resolve_model_path(cfg, cfg["engine"]["model"])
         ident = "material"
         if self.engine.uses_network and path is not None and path.is_file():
             st = path.stat()
             ident = f"{path.resolve()}:{st.st_mtime_ns}:{st.st_size}"
-        qd = getattr(self.engine.evaluator, "quiescence_depth", 0)
-        self.name = f"own ({self.engine.evaluator.name}, depth {self.depth})"
-        self.cache_id = (f"own:{ident}:d{self.depth}:q{qd}:t{tl}:k{self.engine.k}:"
-                         f"m{self.engine.mate_score}")
+        common = f"t{tl}:k{self.engine.k}:m{self.engine.mate_score}"
+        if self.engine.algorithm == "mcts":
+            m = self.engine.mcts
+            self.name = f"own ({self.engine.evaluator.name}, MCTS {playouts})"
+            self.cache_id = (f"own:{ident}:mcts:p{playouts}:c{m.c_puct}:f{m.fpu_reduction}:"
+                             f"b{m.batch_size}:s{m.smart_pruning}:{common}")
+        else:
+            qd = getattr(self.engine.evaluator, "quiescence_depth", 0)
+            self.name = f"own ({self.engine.evaluator.name}, depth {self.depth})"
+            self.cache_id = f"own:{ident}:d{self.depth}:q{qd}:{common}"
 
     def analyse(self, board: chess.Board) -> tuple[chess.Move | None, chess.engine.PovScore]:
+        # MCTS treats in-tree repetitions as draws, so the result depends on the moves since the
+        # last capture or pawn move as well as the position.
+        hist = board.move_stack[len(board.move_stack) - min(board.halfmove_clock, len(board.move_stack)):]
+        key = (board.fen(), tuple(m.uci() for m in hist))
+        if self.engine.algorithm == "mcts" and key in self._memo:
+            return self._memo[key]
         result = self.engine.search(board, stop_event=self.stop_event)
-        return result.best_move, chess.engine.PovScore(self.engine.to_engine_score(result.score), board.turn)
+        out = (result.best_move, chess.engine.PovScore(self.engine.to_engine_score(result.score), board.turn))
+        if self.engine.algorithm == "mcts" and not (self.stop_event and self.stop_event.is_set()):
+            self._memo[key] = out  # a search cut short by cancelling must not be reused
+        return out
 
     def score_after(self, board_after: chess.Board) -> chess.engine.PovScore:
-        # Searching the child at depth d-1 gives the exact value the root move has at depth d
-        # (root_scores of non-best moves are only alpha-beta bounds).
+        if self.engine.algorithm == "mcts":
+            # Search the position after the move the same way as every other position (a child's
+            # Q from the previous tree can rest on very few visits); reused as the next "before".
+            # A claimable draw (threefold, 50-move) is scored 0, as Engine.evaluate does for alpha-beta.
+            if board_after.is_checkmate():
+                return chess.engine.PovScore(chess.engine.Mate(-0), board_after.turn)
+            if board_after.is_game_over(claim_draw=True):
+                return chess.engine.PovScore(chess.engine.Cp(0), board_after.turn)
+            return self.analyse(board_after)[1]
+        # Alpha-beta: searching the child at depth d-1 gives the exact value the root move has at
+        # depth d (root_scores of non-best moves are only bounds).
         return self.engine.evaluate(board_after, depth=max(1, self.depth - 1), stop_event=self.stop_event)
 
     def close(self) -> None:

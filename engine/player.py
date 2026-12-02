@@ -20,7 +20,8 @@ class Engine:
 
     def __init__(self, cfg: dict[str, Any] | None = None, model: str | None = None,
                  difficulty: str | None = None, depth: int | None = None,
-                 time_limit: float | None = None) -> None:
+                 time_limit: float | None = None, algorithm: str | None = None,
+                 playouts: int | None = None) -> None:
         self.cfg = cfg or load_config()
         search_cfg = self.cfg["search"]
         diff = difficulty or search_cfg["default_difficulty"]
@@ -37,10 +38,28 @@ class Engine:
         self.fallback_reason: str | None = None
         self.evaluator: Evaluator = self._load_evaluator(model or self.cfg["engine"]["model"])
         self.searcher = Searcher(self.evaluator, self.mate_score)
+        diff_cfg = search_cfg["difficulties"][diff]
+        self.playouts: int = int(playouts if playouts is not None else diff_cfg.get("playouts", 400))
+        self.algorithm = self._resolve_algorithm(algorithm or search_cfg.get("algorithm", "auto"))
+        self.mcts = None
+        if self.algorithm == "mcts":
+            from engine.mcts import MCTSSearcher
+
+            self.mcts = MCTSSearcher(self.evaluator, search_cfg.get("mcts", {}), self.mate_score)
         self._lock = threading.Lock()  # one search at a time per Engine
+
+    def _resolve_algorithm(self, algorithm: str) -> str:
+        algorithm = algorithm.lower()
+        if algorithm == "auto":
+            return "mcts" if self.uses_network else "alphabeta"
+        if algorithm not in ("alphabeta", "mcts"):
+            raise ValueError(f"unknown search algorithm {algorithm!r}; use auto, alphabeta or mcts")
+        return algorithm
 
     @property
     def name(self) -> str:
+        if self.algorithm == "mcts":
+            return f"Engine ({self.evaluator.name}, MCTS {self.playouts})"
         return f"Engine ({self.evaluator.name}, depth {self.depth})"
 
     def _load_evaluator(self, model: str) -> Evaluator:
@@ -77,9 +96,16 @@ class Engine:
         return evaluator
 
     def search(self, board: chess.Board, depth: int | None = None, time_limit: float | None = None,
-               stop_event: threading.Event | None = None) -> SearchResult:
-        """Run a search on a copy of ``board``."""
+               stop_event: threading.Event | None = None, playouts: int | None = None) -> SearchResult:
+        """Run a search on a copy of ``board`` (``depth`` applies to alpha-beta, ``playouts`` to MCTS)."""
         with self._lock:
+            if self.mcts is not None:
+                return self.mcts.search(
+                    board,
+                    playouts if playouts is not None else self.playouts,
+                    time_limit if time_limit is not None else self.time_limit,
+                    stop_event,
+                )
             return self.searcher.search(
                 board,
                 depth if depth is not None else self.depth,
@@ -101,11 +127,12 @@ class Engine:
         return search_score_to_engine_score(score, self.mate_score, self.k)
 
     def evaluate(self, board: chess.Board, depth: int | None = None, time_limit: float | None = None,
-                 stop_event: threading.Event | None = None) -> chess.engine.PovScore:
+                 stop_event: threading.Event | None = None, playouts: int | None = None) -> chess.engine.PovScore:
         """Evaluate ``board``; returns a PovScore (use ``.white()`` / ``.pov(color)``)."""
         if board.is_checkmate():
             return chess.engine.PovScore(chess.engine.Mate(-0), board.turn)
         if board.is_game_over(claim_draw=True):
             return chess.engine.PovScore(chess.engine.Cp(0), board.turn)
-        result = self.search(board, depth=depth, time_limit=time_limit, stop_event=stop_event)
+        result = self.search(board, depth=depth, time_limit=time_limit, stop_event=stop_event,
+                             playouts=playouts)
         return chess.engine.PovScore(self.to_engine_score(result.score), board.turn)

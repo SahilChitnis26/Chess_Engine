@@ -192,7 +192,7 @@ def test_draw_offer_runs_in_background(app, monkeypatch):
     wait_engine(app)
     import chess.engine as ce
 
-    def slow_eval(board, depth=None, time_limit=None):
+    def slow_eval(board, depth=None, time_limit=None, stop_event=None, playouts=None):  # Engine.evaluate signature
         time.sleep(0.5)
         return ce.PovScore(ce.Cp(-500), board.turn)  # engine (to move = white? no) -> see pov below
     monkeypatch.setattr(app.engine, "evaluate", slow_eval)

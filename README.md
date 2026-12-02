@@ -38,15 +38,21 @@ python main.py play                       # launch the GUI (start menu)
 python main.py train --data data/datasets # train from PGN files in data/datasets/
 python main.py train --played             # fine-tune on games played in the app
 python main.py analyze path/to/game.pgn   # print an analysis report in the terminal
-python main.py evaluate --a X --b Y       # model vs. model match
+python main.py evaluate --a X --b Y       # model vs. model match (promotes A above 55%)
+python main.py evaluate --algorithm-a mcts --playouts 200 --no-promote   # test MCTS vs. the baseline
 ```
+
+- **Search:** `search.algorithm` in `config.yaml` picks the search. `auto` uses MCTS (Leela-style,
+  guided by the network's policy) when a trained network is loaded, and alpha-beta for the material
+  engine. Difficulty sets the playouts (MCTS) or depth (alpha-beta) per move, both capped by a time limit.
+- **Models:** `engine.model: auto` uses `models/best.pt` only. A newly trained `latest.pt` is used
+  after it wins an `evaluate` match; until then the engine plays with the material evaluation.
 
 - Put PGN datasets (e.g. monthly dumps from the Lichess open database, decompressed to `.pgn`)
   in `data/datasets/`. They are gitignored, and so are processed caches (`data/cache/`) and
   model checkpoints (`models/*.pt`).
 - Games played in the app are saved to `data/played_games/`. These are small and are committed,
   so both machines can train on them.
-- Until a model is trained, the engine uses a simple material evaluation.
 
 ## Credits
 

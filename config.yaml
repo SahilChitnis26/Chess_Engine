@@ -31,10 +31,19 @@ engine:
 
 search:
   default_difficulty: medium
-  difficulties:              # depth = max alpha-beta depth, time_limit = seconds per move
-    easy:   {depth: 1, time_limit: 2.0}
-    medium: {depth: 2, time_limit: 5.0}
-    hard:   {depth: 3, time_limit: 15.0}
+  # auto = MCTS when a neural network is loaded, alpha-beta for the material evaluator
+  algorithm: auto                # auto | alphabeta | mcts
+  difficulties:              # depth = alpha-beta depth, playouts = MCTS playouts, time_limit = s/move
+    easy:   {depth: 1, playouts: 50, time_limit: 2.0}
+    medium: {depth: 2, playouts: 400, time_limit: 5.0}
+    hard:   {depth: 3, playouts: 2000, time_limit: 15.0}
+  mcts:
+    c_puct: 1.5                  # exploration weight in PUCT
+    fpu_reduction: 0.3           # first-play urgency: unvisited moves start at parent Q minus this
+    batch_size: 8                # leaves evaluated per forward pass (1 = exact sequential MCTS)
+    smart_pruning: true          # stop early once the best move can't be overtaken
+    dirichlet_alpha: 0.3         # root noise, self-play only
+    dirichlet_epsilon: 0.25
   material_quiescence_depth: 4   # capture-only extension when using the material evaluator
   network_quiescence_depth: 0    # same, when using the neural network (expensive)
   mate_score: 100.0              # mate scores are +/-(mate_score - ply); leaf values are in [-1, 1]
@@ -63,6 +72,7 @@ evaluation:
   promotion_threshold: 0.55
   depth: 1
   time_limit: 2.0
+  playouts: 200             # MCTS playouts per move when a side uses MCTS
   max_plies: 300            # adjudicate as draw after this many plies
   random_opening_plies: 4   # random opening moves so match games differ (each opening played with both colors)
 
@@ -71,6 +81,8 @@ analysis:
   stockfish_path: null      # set per machine in config.local.yaml
   stockfish_depth: 16
   own_depth: 2
+  own_algorithm: auto       # auto (MCTS with a network, alpha-beta with material) | alphabeta | mcts
+  own_playouts: 400         # MCTS playouts per analysed position (fixed, so results are cacheable)
   own_time_limit: null       # seconds per position for the own backend (null = fixed depth, deterministic)
   stockfish_threads: 1
   stockfish_hash_mb: 64

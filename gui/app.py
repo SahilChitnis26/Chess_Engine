@@ -23,6 +23,7 @@ from training.game_store import MODE_HVE, MODE_HVH, build_game, list_played_game
 log = logging.getLogger(__name__)
 
 EVAL_BAR_W = 22
+DRAW_OFFER_PLAYOUTS = 100  # MCTS budget for deciding on a draw offer (alpha-beta uses depth 1)
 
 
 class BackgroundTask:
@@ -399,7 +400,10 @@ class App:
             return
         board = s.board.copy()
         self.message = "Engine is considering the draw offer..."
-        self.draw_task = BackgroundTask(lambda stop: eng.evaluate(board, depth=1), tag=(s, s.generation, board.fen()))
+        # a quick look, not a full move search (MCTS ignores depth, so cap its playouts too)
+        self.draw_task = BackgroundTask(
+            lambda stop: eng.evaluate(board, depth=1, playouts=DRAW_OFFER_PLAYOUTS, stop_event=stop),
+            tag=(s, s.generation, board.fen()))
 
     def _finish_draw_offer(self, task: BackgroundTask) -> None:
         s = self.session

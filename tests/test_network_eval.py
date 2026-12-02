@@ -159,7 +159,7 @@ def test_mps_unavailable_falls_back_to_cpu(monkeypatch):
 
 
 def test_depth_two_search_is_fast_enough(net_cfg, tiny_path):
-    eng = Engine(net_cfg, model=str(tiny_path), depth=2, time_limit=None)
+    eng = Engine(net_cfg, model=str(tiny_path), depth=2, time_limit=None, algorithm="alphabeta")
     start = time.monotonic()
     res = eng.search(chess.Board())
     assert res.depth == 2 and time.monotonic() - start < 5.0
