@@ -1,14 +1,15 @@
 # Chess Engine — Progress Report
 
-_Status as of 2026-12-01. Roadmap phases 1–6 of `chess_engine_planning.md` are complete; Phase 7 (optional) has not been started._
+_Status as of 2026-12-01. Roadmap phases 1–6 of `chess_engine_planning.md` are complete. The first network has been trained. Phase 7 (MCTS, "the Leela way") is in progress and not yet committed._
 
 ## Summary
 
 | | |
 |---|---|
-| Roadmap phases done | **6 of 6 required** (Phase 7 is optional) |
-| Tests | **206 passed, 1 skipped** (the skipped test needs a real Stockfish install) |
-| Commits | 7, on local branch `main` (no GitHub remote; nothing pushed) |
+| Roadmap phases done | **6 of 6 required**; Phase 7 (MCTS) in progress |
+| Tests | **206 passed, 1 skipped** (committed code; the skipped test needs a real Stockfish install). The new MCTS tests: 22 of 23 pass |
+| Commits | 11 on `main`. The first 9 are pushed to the private repo `SahilChitnis26/Chess_Engine`; 2 are local only (plus this update) |
+| Engine in the GUI | **Material engine** until a trained model is promoted to `best.pt` |
 | Python code | 6,682 lines total, of which 2,425 are tests |
 
 ## Line changes
@@ -24,8 +25,13 @@ The whole project was built in this session, so the net change is all additions.
 | Phase 4 — engine uses the network | 11 | 650 | 25 |
 | Phase 5 — learning from played games, evaluation, promotion | 11 | 1,220 | 19 |
 | Phase 6 — analysis mode | 12 | 1,398 | 28 |
-| **Total (committed)** | **62 files** | **7,512** | **121** |
-| **Net** | | **+7,391** | |
+| **Total (Phases 1–6)** | **62 files** | **7,512** | **121** |
+| PROGRESS.md (this file) and its time-cap update | 1 | 149 | 2 |
+| `engine.model: auto` uses only a promoted `best.pt` | 7 | 26 | 18 |
+| Planning doc: Current Work section | 1 | 35 | 0 |
+| **Total (committed)** | | **7,722** | **141** |
+| **Net** | | **+7,581** | |
+| _Uncommitted MCTS work (see below)_ | 9 | ~634 | ~30 |
 
 The 40 files in Phase 1 include the 12 piece images and empty package/placeholder files. Also outside these numbers:
 
@@ -78,7 +84,7 @@ Net lines by area:
 ### Phase 4 — The engine uses the network
 - **Search:** alpha-beta search uses the value head to score positions and the policy head to order moves. Positions are scored in batches and cached.
 - **Fallback:** when no trained model exists, the engine uses material counting. A missing or corrupt checkpoint also falls back to material, with a short note in the GUI.
-- **Model choice:** `auto` uses `best.pt`, else `latest.pt`, else material.
+- **Model choice:** `auto` uses a promoted `best.pt`, else material. `latest` picks the newest trained model explicitly. (Before 2026-12-01, `auto` also fell back to `latest.pt`.)
 - **Responsiveness:** loading torch and the model happens off the main thread, so the GUI never freezes.
 
 ### Phase 5 — Learning from played games
@@ -106,23 +112,50 @@ Net lines by area:
   - arrow-key navigation and a progress bar while analysing
 - **Where to open it:** from the menu (last game, recent games, any PGN path) or from a game in progress (not saved; Back returns to the game).
 
+### First training run (2026-12-01)
+- **Data:** Lichess Elite Database, Nov 2025 (280,246 games, 2500+ vs 2300+). The first run used 50,000 games: 4.45 million positions and a 628 MB cache.
+- **Training:** 2 epochs. Total loss 3.33 → 2.85 (policy 2.67 → 2.21, value 0.668 → 0.640). Saved as `models/latest.pt`.
+- **Match:** it lost **0–20** to the material engine at depth 2, so it was not promoted.
+- **Why:** the policy head is good (it plays 1.e4/1.d4 and sensible replies), but the value head is weak. Alpha-beta trusts the value alone, so its noise decides moves, and the network search has no capture safety net.
+- **Response:** `auto` now ignores the unpromoted model, so the GUI plays the material engine again. You chose to switch to MCTS, which uses the good policy to choose what to search and averages many evaluations.
+
+### Phase 7 — MCTS (in progress, uncommitted)
+- **`engine/mcts.py`:** AlphaZero/Leela-style PUCT search.
+  - Batched leaf evaluation (8 per forward pass) with virtual loss.
+  - Twofold repetition inside the tree counts as a draw.
+  - Shortcuts for mate in one and a single legal move.
+  - Stops early when the runner-up can no longer catch the leader.
+  - Dirichlet noise and temperature, ready for self-play.
+- **Speed:** about 1,580 playouts/s on the Mac GPU (MPS). With the trained network it now plays 1.e4 (197 of 256 visits).
+- **Config:** `search.algorithm: auto` uses MCTS with a network and alpha-beta with the material engine. Playouts per move are 50 (easy), 400 (medium) and 2,000 (hard), still capped by the time limit.
+- **Wired in:** the Engine, `evaluate` (new flags `--algorithm-a/--algorithm-b/--playouts/--depth-b`; it now reports score ± standard error and ms per move) and the own analysis backend (cache keyed by the MCTS settings).
+- **Tests:** `tests/test_mcts.py`, 23 tests with a fake evaluator; 22 pass. The failing test checks that a position and its colour-mirror get the same scores. The chosen move mirrors correctly, but the scores differ (−0.02 vs +0.22). The likely cause is tie-breaking from different move ordering with equal priors, but this must be confirmed before the test is touched.
+
 ## What's left
 
-**Start here next time**
+**Start here next time: finish MCTS**
+1. Diagnose the failing mirror test (tie-breaking or a real perspective bug) and fix it without weakening the test.
+2. Run the full suite, then the `bug-reviewer`, `gui-checker` and `analysis-checker` reviews. Fix what they find, add Decisions Log entries, and update the README and this file.
+3. Commit the MCTS work.
+4. Strength test: `python main.py evaluate --algorithm-a mcts --playouts 200 --no-promote` against the material engine at depth 1 and depth 2, 20–40 games, then 800 playouts. Expected: much better than 0–20, but probably not yet the 55% needed for promotion.
+
+**Then**
+- **Better value head:** train on all 280k games for more epochs, then re-run `evaluate`. A model that wins its match becomes `best.pt` and replaces the material engine in the GUI.
+- **Self-play training** (the other half of Leela): MCTS games with noise, policy targets from visit counts (needs soft targets in the dataset format and a soft cross-entropy loss), value targets from results.
+- **Optional `engine-strength` subagent:** read-only; runs `--no-promote` matches and reports W/D/L, error bars and speed.
+
+**Still open from before**
 - **Stockfish search time cap doesn't work yet.** If Stockfish stops responding, analysis waits forever. A first attempt capped each search at `analysis.stockfish_max_time` (a time limit on the search plus a startup timeout). Its test uses a fake engine that answers the setup commands but never replies to searches. That test still hung past 60 s, so the attempt was discarded and nothing was committed. The cause hasn't been diagnosed. It may be that python-chess doesn't enforce the search time limit itself, or that shutting down the silent engine blocks. Next step: find where it blocks, and enforce the timeout ourselves if needed (e.g. a watchdog that kills the engine process).
 
 **Needs your decision**
-- **Git identity.** Your git user name and email aren't set, so commits have an automatic author.
-- **GitHub remote.** None is configured, so nothing has been pushed.
+- **Played games in git.** `data/played_games/` isn't gitignored. Three recent games are untracked and won't be pushed unless added. They're personal data and grow over time, so consider ignoring the folder.
 
 **Not yet verified for real**
 - No real Stockfish run: it isn't installed here, so that test is skipped.
 - No run on the Windows PC: paths use `pathlib` and file replacement retries on Windows locks, but it hasn't been tested there.
-- No trained model exists yet. Put a Lichess PGN in `data/datasets/` and run `train --data` to get one.
 
-**Phase 7 (optional, from the roadmap)**
-- MCTS search
-- a self-play training loop
+**Phase 7 extras (from the roadmap)**
+- tree reuse between moves in MCTS
 - opening-book ("Book") labels
 - Brilliant, Great and Miss labels (a lost mate is currently flagged as at least Mistake)
 - sounds and themes

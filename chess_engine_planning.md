@@ -303,7 +303,7 @@ MCTS, self-play training loop, opening book labels, Brilliant/Great/Miss categor
 _Claude Code: keep this section current. It records what is in progress and the decisions behind it._
 
 ### Status
-- Phases 1–6 are complete and committed (local `main`, pushed to the private GitHub repo `SahilChitnis26/Chess_Engine`). `PROGRESS.md` has the full summary.
+- Phases 1–6 are complete and pushed to the private GitHub repo `SahilChitnis26/Chess_Engine`. Later commits (the `auto` model change and these doc updates) are local on `main` until the user asks to push. `PROGRESS.md` has the full summary.
 - **In progress: Phase 7 — MCTS (the "Leela way"), chosen by the user.** Code is written but **not yet committed**.
 
 ### First training run and why we're switching to MCTS
@@ -332,6 +332,12 @@ _Claude Code: keep this section current. It records what is in progress and the 
 4. Later (Leela's other half): self-play training — MCTS games with noise/temperature, policy targets from visit counts (sparse top-K soft targets in the dataset format, soft cross-entropy in `train.py`), value targets from results, written to `data/selfplay/`.
 5. Optional `engine-strength` subagent (read-only; runs `--no-promote` matches and reports W/D/L, standard error, ms/move, playouts/s).
 6. Still pending from earlier: the Stockfish search time cap (a first attempt still hung on a silent fake engine and was discarded — see `PROGRESS.md`); no real Stockfish or Windows run yet.
+7. Improve the value head (it limits both alpha-beta and MCTS): train on all 280k games and more epochs, then re-run `evaluate`. Only a model that wins its match (> 55%) becomes `best.pt` and replaces the material engine in the GUI.
+8. MCTS in the GUI and analysis: check with `gui-checker` that MCTS thinking stays off the main thread and that easy/medium/hard playouts feel right; check with `analysis-checker` that the MCTS backend's labels are sensible and its cache id is stable.
+9. Docs: once MCTS is committed, add its Decisions Log entries, update the README (`search.algorithm`, the new `evaluate` flags) and `PROGRESS.md`.
+10. Remaining Phase 7 extras from the roadmap: opening-book ("Book") labels, Brilliant/Great/Miss labels, sounds and themes, tree reuse between moves in MCTS.
+11. Minor cleanups: `best_prev_*.pt` backups are never pruned; stale `skipped` entries stay in the trained-games index after a game file is edited.
+12. Repo housekeeping: games in `data/played_games/` are not gitignored, and three recent games are untracked. Decide whether played games belong in git (they are personal data and grow over time) before the next push.
 
 ## Decisions Log
 
