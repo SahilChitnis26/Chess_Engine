@@ -40,7 +40,17 @@ python main.py train --played             # fine-tune on games played in the app
 python main.py analyze path/to/game.pgn   # print an analysis report in the terminal
 python main.py evaluate --a X --b Y       # model vs. model match (promotes A above 55%)
 python main.py evaluate --algorithm-a mcts --playouts 200 --no-promote   # test MCTS vs. the baseline
+python main.py watch                      # live training-loss chart (run in a 2nd terminal while training)
+python main.py watch --save chart.png     # or save the latest run's chart as a PNG
+python main.py viz-model                  # draw the network graph to logs/model_graph.png
 ```
+
+- **Training charts:** training writes `logs/run_<time>_<kind>.csv` as it runs (every
+  `training.metrics_every_batches` batches and at each epoch end). `watch` follows the newest run
+  and switches when a new one starts; `--run <name>` shows an older one.
+- **Model graph:** `viz-model` needs the Graphviz program as well as the pip packages:
+  `brew install graphviz` on Mac; on Windows install it from graphviz.org and add its `bin`
+  folder to PATH.
 
 - **Search:** `search.algorithm` in `config.yaml` picks the search. `auto` uses MCTS (Leela-style,
   guided by the network's policy) when a trained network is loaded, and alpha-beta for the material

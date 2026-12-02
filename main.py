@@ -5,6 +5,8 @@
     python main.py train --played             # fine-tune on games played in the app
     python main.py analyze path/to/game.pgn   # print analysis report in terminal
     python main.py evaluate --a X --b Y       # model vs. model match
+    python main.py watch                      # live training-loss chart (run while training)
+    python main.py viz-model                  # draw the network graph to logs/model_graph.png
 """
 from __future__ import annotations
 
@@ -123,6 +125,30 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_watch(args: argparse.Namespace) -> int:
+    from engine.config import get_path, load_config  # torch-free
+    from viz.watch import run_watch
+
+    save = Path(args.save) if args.save else None
+    return run_watch(get_path(load_config(), "logs"), run=args.run, interval=args.interval, save=save)
+
+
+def cmd_viz_model(args: argparse.Namespace) -> int:
+    from engine.config import get_path, load_config
+    from viz.model_graph import render_model_graph
+
+    cfg = load_config()
+    out = Path(args.out) if args.out else get_path(cfg, "logs") / "model_graph"
+    return render_model_graph(cfg, out, args.format)
+
+
+def _positive_float(text: str) -> float:
+    value = float(text)
+    if not value > 0:
+        raise argparse.ArgumentTypeError(f"must be > 0 (got {text})")
+    return value
+
+
 def _positive_int(text: str) -> int:
     value = int(text)
     if value < 1:
@@ -169,6 +195,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--depth", type=_positive_int, default=None, help="search depth for the backend")
     p.add_argument("--no-cache", action="store_true", help="ignore and don't write the analysis cache")
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("watch", help="live chart of training losses (run in a second terminal while training)")
+    p.add_argument("--run", help="metrics file to show (name in logs/ or a path); default: the latest run")
+    p.add_argument("--save", metavar="PNG", help="write the chart to this PNG once instead of opening a window")
+    p.add_argument("--interval", type=_positive_float, default=3.0, help="seconds between redraws")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("viz-model", help="draw the network's computation graph with torchviz (needs Graphviz)")
+    p.add_argument("--format", choices=["png", "svg"], default="png")
+    p.add_argument("--out", help="output file (default logs/model_graph.<format>)")
+    p.set_defaults(func=cmd_viz_model)
     return parser
 
 

@@ -19,6 +19,7 @@ from torch.utils.data import DataLoader
 
 from engine.config import get_path
 from engine.model import ChessNet, build_model, load_checkpoint, save_checkpoint, select_device
+from training.metrics import ROW_EPOCH, ROW_INTERVAL, MetricsWriter
 from training.dataset import (ParseOptions, ShardDataset, all_cached_shards, find_pgns, iter_games,
                               positions_from_games, prepare_dataset, sample_positions)
 
@@ -35,6 +36,7 @@ class TrainConfig:
     num_workers: int
     seed: int
     value_loss_weight: float
+    metrics_every: int = 0   # write a metrics row every N batches (0 = only at the end of each epoch)
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any], finetune: bool = False) -> "TrainConfig":
@@ -48,6 +50,7 @@ class TrainConfig:
             num_workers=int(t.get("num_workers", 0)),
             seed=int(t.get("seed", 0)),
             value_loss_weight=float(t.get("value_loss_weight", 1.0)),
+            metrics_every=int(t.get("metrics_every_batches", 50) or 0),
         )
 
 
@@ -126,11 +129,18 @@ ProgressFn = Callable[[float, str], None]
 
 def train_epoch(model: ChessNet, loader: DataLoader, opt: torch.optim.Optimizer, device: torch.device,
                 value_weight: float = 1.0, log_every: int = 100,
-                stop_event: threading.Event | None = None) -> dict[str, float]:
-    """One pass over ``loader``; returns position-weighted mean losses."""
+                stop_event: threading.Event | None = None, metrics: MetricsWriter | None = None,
+                epoch: int = 1, step0: int = 0, metrics_every: int = 0) -> dict[str, float]:
+    """One pass over ``loader``; returns position-weighted mean losses and the number of steps.
+
+    With ``metrics``, every ``metrics_every`` batches a row with the mean losses of the batches
+    since the previous row is written, at global step ``step0 + i``."""
     model.train()
     sums = {"loss": 0.0, "policy": 0.0, "value": 0.0}
     seen = 0
+    part = {"loss": 0.0, "policy": 0.0, "value": 0.0}  # since the last metrics row
+    part_n = 0
+    i = 0
     for i, (x, pol, val) in enumerate(loader, 1):
         if stop_event is not None and stop_event.is_set():
             raise TrainingCancelled
@@ -141,20 +151,37 @@ def train_epoch(model: ChessNet, loader: DataLoader, opt: torch.optim.Optimizer,
         opt.step()
         n = x.shape[0]
         seen += n
-        sums["loss"] += float(loss.item()) * n
+        loss_v = float(loss.item())
+        sums["loss"] += loss_v * n
         sums["policy"] += pl * n
         sums["value"] += vl * n
+        if metrics is not None and metrics_every > 0:
+            part["loss"] += loss_v * n
+            part["policy"] += pl * n
+            part["value"] += vl * n
+            part_n += n
+            if i % metrics_every == 0:
+                metrics.write(epoch, step0 + i, part["loss"] / part_n, part["policy"] / part_n,
+                              part["value"] / part_n, opt.param_groups[0]["lr"], ROW_INTERVAL)
+                part = dict.fromkeys(part, 0.0)
+                part_n = 0
         if log_every and i % log_every == 0:
             log.info("  batch %d: loss %.4f (policy %.4f, value %.4f)", i, sums["loss"] / seen,
                      sums["policy"] / seen, sums["value"] / seen)
+    if metrics is not None and metrics_every > 0 and part_n:  # the epoch's last partial interval
+        metrics.write(epoch, step0 + i, part["loss"] / part_n, part["policy"] / part_n,
+                      part["value"] / part_n, opt.param_groups[0]["lr"], ROW_INTERVAL)
     if seen == 0:
-        return {k: float("nan") for k in sums} | {"positions": 0.0}
-    return {k: v / seen for k, v in sums.items()} | {"positions": float(seen)}
+        return {k: float("nan") for k in sums} | {"positions": 0.0, "steps": float(i)}
+    return {k: v / seen for k, v in sums.items()} | {"positions": float(seen), "steps": float(i)}
 
 
 def fit(model: ChessNet, dataset: ShardDataset, tc: TrainConfig, device: torch.device,
-        stop_event: threading.Event | None = None, progress: ProgressFn | None = None) -> list[dict[str, float]]:
-    """Train ``model`` in place for ``tc.epochs`` epochs; returns per-epoch loss dicts."""
+        stop_event: threading.Event | None = None, progress: ProgressFn | None = None,
+        logs_dir: Path | None = None, run_kind: str = "dataset") -> list[dict[str, float]]:
+    """Train ``model`` in place for ``tc.epochs`` epochs; returns per-epoch loss dicts.
+
+    With ``logs_dir``, live metrics go to a new CSV there (see training/metrics.py)."""
     if dataset.num_positions == 0:
         raise ValueError("no training positions")
     if tc.epochs < 1:
@@ -165,9 +192,29 @@ def fit(model: ChessNet, dataset: ShardDataset, tc: TrainConfig, device: torch.d
     loader = DataLoader(dataset, batch_size=None, num_workers=tc.num_workers,
                         persistent_workers=False)
     history = []
+    metrics = MetricsWriter(logs_dir, run_kind) if logs_dir is not None else None
+    try:
+        _fit_epochs(model, dataset, loader, opt, tc, device, stop_event, progress, metrics, history)
+    finally:
+        if metrics is not None:
+            metrics.close()
+    model.eval()
+    return history
+
+
+def _fit_epochs(model: ChessNet, dataset: ShardDataset, loader: DataLoader, opt: torch.optim.Optimizer,
+                tc: TrainConfig, device: torch.device, stop_event: threading.Event | None,
+                progress: ProgressFn | None, metrics: MetricsWriter | None,
+                history: list[dict[str, float]]) -> None:
+    step = 0
     for epoch in range(tc.epochs):
         dataset.set_epoch(epoch)
-        stats = train_epoch(model, loader, opt, device, tc.value_loss_weight, tc.log_every, stop_event)
+        stats = train_epoch(model, loader, opt, device, tc.value_loss_weight, tc.log_every, stop_event,
+                            metrics, epoch + 1, step, tc.metrics_every)
+        step += int(stats["steps"])
+        if metrics is not None:  # written before the finiteness check, so a NaN shows on the chart
+            metrics.write(epoch + 1, step, stats["loss"], stats["policy"], stats["value"],
+                          opt.param_groups[0]["lr"], ROW_EPOCH)
         if not math.isfinite(stats["loss"]):
             raise FloatingPointError(f"non-finite loss in epoch {epoch + 1}: {stats}")
         log.info("epoch %d/%d: loss %.4f (policy %.4f, value %.4f) on %d positions", epoch + 1,
@@ -176,8 +223,6 @@ def fit(model: ChessNet, dataset: ShardDataset, tc: TrainConfig, device: torch.d
         _refresh_training_locks()
         if progress is not None:
             progress((epoch + 1) / tc.epochs, f"epoch {epoch + 1}/{tc.epochs}, loss {stats['loss']:.3f}")
-    model.eval()
-    return history
 
 
 def load_or_init(cfg: dict[str, Any], device: torch.device, fresh: bool = False,
@@ -234,7 +279,7 @@ def _train_from_datasets(data: Path, cfg: dict[str, Any], fresh: bool, epochs: i
     log.info("training on %d positions from %d file(s), device %s", dataset.num_positions, len(pgns), device)
     torch.manual_seed(tc.seed)  # seeds a fresh model's initial weights too
     model, prev_meta = load_or_init(cfg, device, fresh)
-    history = fit(model, dataset, tc, device)
+    history = fit(model, dataset, tc, device, logs_dir=get_path(cfg, "logs"), run_kind="dataset")
     meta = {
         "kind": "dataset",
         "epochs": tc.epochs,
@@ -306,7 +351,8 @@ def _finetune(cfg: dict[str, Any], epochs: int | None, fresh: bool, stop_event: 
     dataset = ShardDataset([played, mixed], tc.batch_size, shuffle=True, seed=tc.seed)
     log.info("fine-tuning on %d positions from %d game(s) + %d dataset positions", len(played),
              len(games), len(mixed))
-    history = fit(model, dataset, tc, device, stop_event=stop_event, progress=progress)
+    history = fit(model, dataset, tc, device, stop_event=stop_event, progress=progress,
+                  logs_dir=get_path(cfg, "logs"), run_kind="finetune")
     meta = {
         "kind": "finetune",
         "base": base.name if base is not None and not fresh else None,

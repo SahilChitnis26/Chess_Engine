@@ -29,6 +29,7 @@ def cfg(tmp_path: Path) -> dict:
     c["paths"]["trained_index"] = str(tmp_path / "cache" / "trained_index.json")
     c["paths"]["models"] = str(tmp_path / "models")
     c["paths"]["datasets"] = str(tmp_path / "datasets")
+    c["paths"]["logs"] = str(tmp_path / "logs")
     c["engine"]["model"] = "material"
     c["analysis"]["stockfish_path"] = None
     c["analysis"]["backend"] = "own"
